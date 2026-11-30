@@ -515,7 +515,10 @@ def _nginx(store, cve, when):
     _vendor(store, cve, "redhat", [_pkg("rhel:9", "nginx")])
 
 
-def test_the_window_is_grouped_as_the_list_groups_it(page, capsys):
+def test_the_window_is_grouped_as_the_list_groups_it(page, capsys, monkeypatch):
+    import datetime
+    import drafter.timeutil as _tu
+    monkeypatch.setattr(_tu, 'now', lambda: datetime.datetime(2026, 11, 7, 12, tzinfo=datetime.timezone.utc))
     # A before the window, B and C in it: the page must not let A pull B away from C.
     s = Store(page.site.store_path)
     for cve, when in (
@@ -574,7 +577,10 @@ def test_a_reason_with_no_box_left_is_shown_in_the_message(page):
     )
 
 
-def test_a_decision_straddling_the_window_edge_stays_decided(page, capsys):
+def test_a_decision_straddling_the_window_edge_stays_decided(page, capsys, monkeypatch):
+    import datetime
+    import drafter.timeutil as _tu
+    monkeypatch.setattr(_tu, 'now', lambda: datetime.datetime(2026, 11, 7, 12, tzinfo=datetime.timezone.utc))
     s = Store(page.site.store_path)
     _nginx(s, "CVE-2026-4001", "2026-10-09T00:00:00.000000Z")
     _nginx(s, "CVE-2026-4002", "2026-10-15T00:00:00.000000Z")
