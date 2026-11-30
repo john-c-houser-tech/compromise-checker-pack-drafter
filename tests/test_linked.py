@@ -10,7 +10,7 @@ import pytest
 from drafter import cli, draft, linked
 from drafter.feeds import Context
 from drafter.http import FetchError
-from tests.conftest import Clock, FakeFetcher, ok
+from tests.conftest import NOW, Clock, FakeFetcher, ok
 from tests.test_draft import CVE, GOOD, Provider, _answer, _cve, _threat, message
 
 PHP_A = "https://github.com/php/php-src/security/advisories/GHSA-6wmf-4rv5-p3rp"
@@ -480,7 +480,7 @@ def test_the_dry_run_leaves_out_what_the_draft_would(tmp_path, capsys, monkeypat
         Context(
             store=s,
             fetcher=fake,
-            now=lambda: __import__("datetime").datetime.now(__import__("datetime").UTC),
+            now=lambda: NOW,  # the tests' fixed clock, as the command line reads it
         ),
         set(alerts),
     )  # the alerts are cached, the advisory isn't
