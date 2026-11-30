@@ -34,6 +34,7 @@ drafter = ["setaside.toml", "thirdparty.toml", "templates/*.j2", "static/*", "st
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["real_clock: runs with the real clock, not the tests' fixed NOW (tests/conftest.py)"]
 
 [tool.ruff]
 line-length = 100

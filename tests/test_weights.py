@@ -24,7 +24,7 @@ def test_the_bands_are_the_checkers_at_the_pinned_commit():
 def test_the_bands_are_right_by_hand():
     # Read off the checker's docs/checks.md and checks by a person, not the parser:
     # continuation rows (a blank Check cell), a digit in an id, a band in the prose.
-    assert vocabulary.BANDS["pam.changes"] == ("medium", "high")  # a PAM line: high
+    assert vocabulary.BANDS["pam.changes"] == ("info", "high")  # a PAM line: high
     assert vocabulary.BANDS["account.uid0"] == ("medium", "critical")  # shared UIDs: medium
     assert vocabulary.BANDS["package.changed"] == ("info", "critical")
     assert vocabulary.BANDS["kernel.taint"] == ("low", "critical")
