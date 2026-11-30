@@ -1,8 +1,8 @@
 # Contributing to the pack drafter
 
 The drafter helps a person write, check and assemble threat packs. It holds
-no signing key and cannot publish anything, so contributions are code and
-tests only.
+no signing key and can't publish anything, so contributions are code and
+tests.
 
 ## Running it
 
@@ -22,12 +22,19 @@ uv venv -p 3.12 .venv && uv pip install -p .venv -e ".[dev]"
 
 ## Rules of the house
 
-- The drafter never writes or signs a pack. It only produces a proposal in a
-  clone of the packs repository, for a person to review by hand.
+- The drafter never signs or publishes a pack. It writes a proposal in a
+  clone of the packs repository, for a person to review and sign by hand.
 - It reads public data only. No evidence from real machines, ever.
-- Keep `drafter/collector`-style code compatible with the generous Python
-  versions the feeds expose; tests run against 3.12+.
+- Python 3.12 or later (CI runs 3.12 and 3.15). Feeds are read with the
+  standard library.
+- `drafter/checkerformat/` is a copy of the checker's pack format, pinned to
+  `CHECKER_COMMIT`: don't edit it by hand. Copy it again from the checker, and
+  a test compares the two.
+- Run `ruff check .`, `ruff format --check .` and `pytest` before pushing, as
+  CI does. Tests run at a fixed clock (`tests/conftest.py`); a test that needs
+  the real time says so with `@pytest.mark.real_clock`.
 
 ## Reviews
 
-CI must be green. Squash merges preferred for small changes.
+Pull requests go into `dev`; the maintainer merges `dev` into `main`. CI must
+be green.
