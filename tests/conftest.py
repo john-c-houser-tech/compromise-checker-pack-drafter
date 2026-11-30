@@ -97,6 +97,16 @@ class Clock:
         self.value += dt.timedelta(**kwargs)
 
 
+@pytest.fixture(autouse=True)
+def _fixed_now(request, monkeypatch):
+    """Every test runs at NOW: the drafter reads the time through timeutil.now (the command
+    line's windows, decisions, draft dates), and a test with fixed dates must not start failing
+    as the calendar moves (#29: two did on 2026-11-22, five more would by 2027-01-11). A test
+    that needs the real clock says so with @pytest.mark.real_clock."""
+    if request.node.get_closest_marker("real_clock") is None:
+        monkeypatch.setattr("drafter.timeutil.now", lambda: NOW)
+
+
 @pytest.fixture
 def store(tmp_path):
     s = Store(tmp_path / "drafter.sqlite3")
