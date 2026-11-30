@@ -1,3 +1,3 @@
 """The checker's pack format and version ordering, pinned (see each file's head)."""
 
-CHECKER_COMMIT = "a2588ef47852d0ad294c292d8bce8f0b0da2bf53"
+CHECKER_COMMIT = "3a333f7b45ab326fbe351e5c2e7e9c07e73b8ea4"
