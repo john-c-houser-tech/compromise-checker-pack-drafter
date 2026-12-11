@@ -181,6 +181,12 @@ def test_a_pack_is_written_frozen_on_its_own_branch(store, tmp_path, clone, read
     assert "Not reviewed, not signed" not in text  # fill's own header isn't carried over
 
 
+def _with(tmp_path, attack_lines):
+    path = tmp_path / "edited.draft.yaml"
+    path.write_text(DRAFT.replace("mitigations: []", attack_lines))
+    return path
+
+
 def test_a_drafts_techniques_go_into_the_pack(store, tmp_path, clone, ready):
     """E.1: the threat's techniques beside its CVEs, a detection's on it. The draft above, from
     before them, names none and still assembles (the test before this one)."""
@@ -195,6 +201,8 @@ def test_a_drafts_techniques_go_into_the_pack(store, tmp_path, clone, ready):
     )
     text = _write(store, tmp_path, clone, draft).path.read_text()
     assert f"cves: [{CVE}]\nattack: [T1190]\nexposure:" in text
+    # Left empty by hand, it names none, as [] does.
+    assert assemble.read_draft(_with(tmp_path, "attack:\nmitigations: []")).parts["attack"] == []
     from drafter.checkerformat import format as packformat
 
     pack = packformat.read(text.encode())
@@ -321,6 +329,24 @@ def test_only_an_approved_threat_is_assembled(store, tmp_path, clone, ready):
         (DRAFT.replace(f"# CVEs: {CVE}", "# CVE list gone"), "doesn't say which CVEs"),
         (DRAFT + "extra: field\n", "should hold just"),
         (DRAFT.replace("mitigations: []", "mitigations: &a []\nx: *a"), "aliases"),
+        # A person's edit to attack (E.1): a list of IDs, or nothing.
+        (DRAFT.replace("\nmitigations: []", "\nattack: 5\nmitigations: []"), "a list of ATT&CK"),
+        (
+            DRAFT.replace("\nmitigations: []", "\nattack: T1190\nmitigations: []"),
+            "a list of ATT&CK",
+        ),
+        (
+            DRAFT.replace("\nmitigations: []", "\nattack: {T1190: x}\nmitigations: []"),
+            "a list of ATT&CK",
+        ),
+        (
+            DRAFT.replace("\nmitigations: []", "\nattack: ['T1190, T1068']\nmitigations: []"),
+            "a list of ATT&CK",
+        ),
+        (
+            DRAFT.replace("\nmitigations: []", "\nattack: [T1190, 7]\nmitigations: []"),
+            "a list of ATT&CK",
+        ),
     ],
 )
 def test_a_draft_that_isnt_a_usable_one_is_refused(tmp_path, text, message):

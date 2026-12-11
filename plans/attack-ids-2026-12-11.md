@@ -28,7 +28,9 @@ in the checker's plan.
     list the AI works from memory, and picks IDs ATT&CK v20 revoked. Each technique is
     one line, its sub-techniques after it without the parent's name again (14,000
     characters, not 23,000). It costs about 2 cents a draft (written to the cache once,
-    read from it on a second try). The per-draft cap's estimate (D6) is cautious, counts it
-    twice (a first try and a second) at 2 characters a token, and so leaves about 16,000
-    fewer characters of linked pages room: about 49,000 instead of 65,000. PHP2Shell's
-    five pages (about 24,000) still fit.
+    read from it on a second try). The per-draft cap's estimate (D6) is cautious: it counts
+    the instructions on a first try and a second at 2 characters a token, so each
+    character they gain is one less of linked pages. E.1 adds about 16,800: about 15,700
+    for ATT&CK (the list, the rule, the format's own words) and about 1,100 for the
+    vocabulary brought up to date. With typical vendor sources about 48,000 characters of
+    linked pages fit instead of 65,000; PHP2Shell's five pages (about 24,000) still fit.

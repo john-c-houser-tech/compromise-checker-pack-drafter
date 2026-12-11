@@ -275,6 +275,7 @@ _CVES_LINE = re.compile(
     r"^# CVEs: ((?:CVE-\d{4}-\d{4,9}(?:, )?)+)(?: \(approved [^,]*, decision (\d+)\))?", re.M
 )
 PARTS = ("title", "attack", "mitigations", "detections", "remediation", "references")
+_TECHNIQUE = re.compile(r"T[0-9]{4}(?:\.[0-9]{3})?")  # the shape; the checker's format, the rest
 
 
 def read_draft(path: Path) -> Reviewed:
@@ -303,6 +304,15 @@ def read_draft(path: Path) -> Reviewed:
         parts = {"attack": [], **parts}
     if not isinstance(parts, dict) or set(parts) != want:
         raise AssembleError(f"{path} should hold just: {', '.join(sorted(want))}")
+    if parts["attack"] is None:  # `attack:` left empty by hand: none, as []
+        parts["attack"] = []
+    attack = parts["attack"]
+    if not isinstance(attack, list) or not all(
+        isinstance(t, str) and _TECHNIQUE.fullmatch(t) for t in attack
+    ):
+        raise AssembleError(
+            f"{path}: attack should be a list of ATT&CK technique IDs, such as [T1190], or []"
+        )
     return Reviewed(
         found.group(1).split(", "),
         parts,

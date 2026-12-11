@@ -4,8 +4,8 @@
 title, the threat's ATT&CK techniques, mitigations, detections (each of the pack's own
 rules with its techniques, if one fits), remediation and references, plus a list of
 what the sources leave unknown. The draft's header names each technique chosen, for
-the reviewer to check against the sources. It drafts **approved threats only** (`drafter web`, A.4), and
-a person reviews and signs everything it writes.
+the reviewer to check against the sources. It drafts **approved threats only**
+(`drafter web`, A.4), and a person reviews and signs everything it writes.
 
     drafter draft CVE-2026-111497 --dry-run      # what would be sent, and its most possible cost
     ANTHROPIC_API_KEY=$(op read "op://Personal/Anthropic API Key/notesPlain") \
@@ -60,8 +60,10 @@ JSON shape (structured output). It holds:
   draft fits the $0.75 a draft may cost (D6) with room for a second try after a
   typical first answer (`draft.fit`). The drafter's estimate is high on purpose (2
   characters a token), so this leaves out more than the real cost would; under it
-  about 49,000 characters of linked pages fit (65,000 before the ATT&CK list joined the
-  instructions), and all five of PHP2Shell's (about 24,000). Everything left out, and why, is named in the draft's header.
+  about 48,000 characters of linked pages fit with typical vendor sources (65,000 before
+  E.1 added ATT&CK techniques to the instructions and brought the vocabulary up to
+  date), and all five of PHP2Shell's (about 24,000). Everything left out, and why, is
+  named in the draft's header.
 
   Each page starts with its address, the only address it makes citable: a project's
   advisory is written by whoever runs the project, so the addresses in it aren't
