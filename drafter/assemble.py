@@ -265,7 +265,7 @@ def read_assembly(path: Path) -> Assembly:
 @dataclass
 class Reviewed:
     cves: list[str]
-    parts: dict[str, Any]  # title, mitigations, detections, remediation, references
+    parts: dict[str, Any]  # title, attack, mitigations, detections, remediation, references
     sha256: str
     decision_id: int | None = None  # the approve it was drafted under
     text: str = ""  # the file as read, for its header (the linked pages, B.1)
@@ -274,7 +274,8 @@ class Reviewed:
 _CVES_LINE = re.compile(
     r"^# CVEs: ((?:CVE-\d{4}-\d{4,9}(?:, )?)+)(?: \(approved [^,]*, decision (\d+)\))?", re.M
 )
-PARTS = ("title", "mitigations", "detections", "remediation", "references")
+PARTS = ("title", "attack", "mitigations", "detections", "remediation", "references")
+_TECHNIQUE = re.compile(r"T[0-9]{4}(?:\.[0-9]{3})?")  # the shape; the checker's format, the rest
 
 
 def read_draft(path: Path) -> Reviewed:
@@ -297,8 +298,21 @@ def read_draft(path: Path) -> Reviewed:
     except packformat.PackError as exc:
         raise AssembleError(f"{path}: {exc}") from None
     want = set(PARTS)
+    # A draft from before ATT&CK techniques has no attack: it names none
+    # (plans/attack-ids-2026-12-11.md, E.1).
+    if isinstance(parts, dict) and set(parts) == want - {"attack"}:
+        parts = {"attack": [], **parts}
     if not isinstance(parts, dict) or set(parts) != want:
         raise AssembleError(f"{path} should hold just: {', '.join(sorted(want))}")
+    if parts["attack"] is None:  # `attack:` left empty by hand: none, as []
+        parts["attack"] = []
+    attack = parts["attack"]
+    if not isinstance(attack, list) or not all(
+        isinstance(t, str) and _TECHNIQUE.fullmatch(t) for t in attack
+    ):
+        raise AssembleError(
+            f"{path}: attack should be a list of ATT&CK technique IDs, such as [T1190], or []"
+        )
     return Reviewed(
         found.group(1).split(", "),
         parts,
@@ -322,6 +336,7 @@ def edited(store: Store, reviewed: Reviewed, decision_id: int) -> list[str] | No
         answer = json.loads(row[0])
         ai = {
             "title": answer["title"],
+            "attack": answer.get("attack") or [],
             "mitigations": packformat.load(str(answer["mitigations_yaml"]).encode()) or [],
             "detections": packformat.load(str(answer["detections_yaml"]).encode()) or [],
             "remediation": answer["remediation"],
@@ -441,7 +456,7 @@ def compose(
     lines = [
         f"# {reviewed.parts['title']}"[:200],
         "# Assembled by the pack drafter (A.7). Where each part came from:",
-        f"#   prose (title, mitigations, detections, remediation, references): {how},"
+        f"#   prose (title, attack, mitigations, detections, remediation, references): {how},"
         f" read and accepted by {a.reviewed_by} (draft sha256 {reviewed.sha256[:16]})",
         f"#   packages: vendor data for {', '.join(reviewed.cves)} (`drafter fill`)",
     ]
@@ -458,6 +473,10 @@ def compose(
         _yaml({"title": reviewed.parts["title"]}).rstrip("\n"),
         f"published: {published.isoformat()}",
         f"cves: [{', '.join(reviewed.cves)}]",
+    ]
+    if reviewed.parts.get("attack"):
+        lines.append(f"attack: [{', '.join(map(str, reviewed.parts['attack']))}]")
+    lines += [
         "exposure:",
         f"  window_start: {_iso(a.window_start)}",
     ]

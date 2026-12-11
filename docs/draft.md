@@ -1,9 +1,11 @@
 # AI drafts (A.5)
 
 `drafter draft` asks an AI for the parts of a pack that vendor data can't fill: the
-title, mitigations, detections, remediation and references, plus a list of what the
-sources leave unknown. It drafts **approved threats only** (`drafter web`, A.4), and
-a person reviews and signs everything it writes.
+title, the threat's ATT&CK techniques, mitigations, detections (each of the pack's own
+rules with its techniques, if one fits), remediation and references, plus a list of
+what the sources leave unknown. The draft's header names each technique chosen, for
+the reviewer to check against the sources. It drafts **approved threats only**
+(`drafter web`, A.4), and a person reviews and signs everything it writes.
 
     drafter draft CVE-2026-111497 --dry-run      # what would be sent, and its most possible cost
     ANTHROPIC_API_KEY=$(op read "op://Personal/Anthropic API Key/notesPlain") \
@@ -30,7 +32,9 @@ One request, with no tools, to Claude Opus 5.5 at effort high, answering in a fi
 JSON shape (structured output). It holds:
 
 - **the instructions**: what to write and not write, the pack format as the checker
-  documents it, and what the checker has for detections to name: its built-in checks
+  documents it, every ATT&CK technique a pack may name (the checker's names file, each
+  with its sub-techniques on one line; [attack-ids plan](../plans/attack-ids-2026-12-11.md)),
+  and what the checker has for detections to name: its built-in checks
   (with their titles and variants), the event types and fields a pack's own rule can
   match (as `checker/events.py` writes them: sudo's details as tty, pwd and runas,
   sshd's invalid as invalid_user, a message's pid and the journal's own fields, and
@@ -56,8 +60,10 @@ JSON shape (structured output). It holds:
   draft fits the $0.75 a draft may cost (D6) with room for a second try after a
   typical first answer (`draft.fit`). The drafter's estimate is high on purpose (2
   characters a token), so this leaves out more than the real cost would; under it
-  about 65,000 characters of linked pages fit, and all five of PHP2Shell's (about
-  24,000). Everything left out, and why, is named in the draft's header.
+  about 48,000 characters of linked pages fit with typical vendor sources (65,000 before
+  E.1 added ATT&CK techniques to the instructions and brought the vocabulary up to
+  date), and all five of PHP2Shell's (about 24,000). Everything left out, and why, is
+  named in the draft's header.
 
   Each page starts with its address, the only address it makes citable: a project's
   advisory is written by whoever runs the project, so the addresses in it aren't
