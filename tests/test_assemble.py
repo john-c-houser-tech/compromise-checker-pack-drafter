@@ -181,6 +181,27 @@ def test_a_pack_is_written_frozen_on_its_own_branch(store, tmp_path, clone, read
     assert "Not reviewed, not signed" not in text  # fill's own header isn't carried over
 
 
+def test_a_drafts_techniques_go_into_the_pack(store, tmp_path, clone, ready):
+    """E.1: the threat's techniques beside its CVEs, a detection's on it. The draft above, from
+    before them, names none and still assembles (the test before this one)."""
+    draft, _ = ready
+    draft.write_text(
+        DRAFT.replace("\nmitigations: []", "\nattack:\n- T1190\nmitigations: []").replace(
+            "  likelihood_ratio: 2\n",
+            "  likelihood_ratio: 2\n- id: odd-file\n  title: A PHP file in an upload folder\n"
+            "  snapshot: {section: web_files, key: {glob: '*/uploads/*.php'}, state: added}\n"
+            "  likelihood_ratio: 8\n  attack: [T1505.003]\n",
+        )
+    )
+    text = _write(store, tmp_path, clone, draft).path.read_text()
+    assert f"cves: [{CVE}]\nattack: [T1190]\nexposure:" in text
+    from drafter.checkerformat import format as packformat
+
+    pack = packformat.read(text.encode())
+    assert pack.attack == ["T1190"] and pack.detections[1].attack == ["T1505.003"]
+    assert "prose (title, attack, mitigations, detections, remediation, references)" in text
+
+
 def test_a_familys_packages_come_from_the_cves_the_person_names(store, tmp_path, clone, ready):
     draft, asked = ready
     _cve(store, OTHER)  # in the store, with Red Hat's record
@@ -559,6 +580,7 @@ def _ai_answer(store, **changes):
 
     answer = {
         "title": f"Google Brotli decoder out-of-bounds write ({CVE})",
+        "attack": [],
         "mitigations_yaml": "[]",
         "detections_yaml": "- id: service-segfault\n  check: kernel.segfault\n"
         "  counts: while_exposed\n  likelihood_ratio: 2\n",

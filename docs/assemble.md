@@ -2,9 +2,9 @@
 
 A pack comes from three things:
 
-- **the prose** (title, mitigations, detections, remediation, references): the AI's
-  draft from `drafter draft` (A.5), held to the sources (A.6), then **read and
-  accepted by a person**, who may edit it;
+- **the prose** (title, ATT&CK techniques, mitigations, detections, remediation,
+  references): the AI's draft from `drafter draft` (A.5), held to the sources (A.6),
+  then **read and accepted by a person**, who may edit it;
 - **the packages**: vendor data, written by `drafter fill` (A.3) at assembly;
 - **what only a person decides**, in an assembly file: the pack's id and version,
   when the threat became usable, how much exposure weighs, which binaries count, and

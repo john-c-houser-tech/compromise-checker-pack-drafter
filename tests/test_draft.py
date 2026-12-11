@@ -105,6 +105,7 @@ def approved_store(store):
 
 GOOD = {
     "title": "Brotli decoder out-of-bounds write (CVE-2026-111497)",
+    "attack": [],
     "mitigations_yaml": "[]",
     "detections_yaml": "- id: crash\n  check: kernel.segfault\n  counts: while_exposed\n"
     "  likelihood_ratio: 2\n",
@@ -391,6 +392,14 @@ def _answer(**changes):
         ),
         (_answer(title="A ‮reversed title"), "format: title"),
         (_answer(remediation=[]), "format: remediation"),
+        # ATT&CK (E.1): revoked in v20, Windows only, not an ID, on a check's detection.
+        (_answer(attack=["T1562.001"]), "isn't a current ATT&CK v20.1 technique"),
+        (_answer(attack=["T1547.001"]), "isn't a current ATT&CK v20.1 technique"),
+        (_answer(attack=["t1190"]), "not an ATT&CK technique ID"),
+        (
+            _answer(detections_yaml=GOOD["detections_yaml"] + "  attack: [T1499]\n"),
+            "keep their own ATT&CK techniques",
+        ),
     ],
 )
 def test_a_bad_answer_is_refused(answer, problem):
@@ -533,8 +542,14 @@ CHECKER = Path(
 
 
 @pytest.mark.skipif(not (CHECKER / ".git").exists(), reason="no checker clone beside this one")
-@pytest.mark.parametrize("name", ["format", "versions"])
+@pytest.mark.parametrize("name", ["format", "versions", "attack_techniques"])
 def test_the_copied_format_is_the_checkers_at_its_commit(name):
+    if name == "attack_techniques":  # data: copied as it is, beside the format that reads it
+        ours = (Path(draft.__file__).parent / "checkerformat" / f"{name}.json").read_text()
+        git = ["git", "-C", str(CHECKER), "show", f"{CHECKER_COMMIT}:checker/packs/{name}.json"]
+        theirs = subprocess.run(git, capture_output=True, text=True, check=True).stdout  # noqa: S603
+        assert ours == theirs
+        return
     ours = (Path(draft.__file__).parent / "checkerformat" / f"{name}.py").read_text()
     head = ours.splitlines(keepends=True)[:4]
     assert all(line.startswith("# ") for line in head)  # the note, and nothing else
@@ -962,3 +977,45 @@ def test_a_draft_with_no_detections_says_a_pack_cant_be_written(tmp_path, monkey
     for noted in (False, True):
         assert cli.main(["--home", str(tmp_path), "draft", CVE, "--out", str(out)]) == 0
         assert ("NO DETECTIONS" in capsys.readouterr().err) is noted
+
+
+# ATT&CK techniques (plan E.1)
+
+
+def test_the_prompt_lists_every_technique_a_pack_may_name_and_says_how_to_choose():
+    prompt = " ".join(draft.SYSTEM.split())
+    known = draft.techniques()
+    assert len(known) > 400 and known["T1190"] == "Exploit Public-Facing Application"
+    assert "T1190 Exploit Public-Facing Application" in draft.SYSTEM
+    # A sub-technique under its parent, its name without the parent's again.
+    assert (
+        "T1003 OS Credential Dumping: " in draft.SYSTEM
+        and ".008 /etc/passwd and /etc/shadow" in (draft.SYSTEM)
+    )
+    for tid in known:
+        parent, _, sub = tid.partition(".")
+        assert f"  {parent} " in draft.SYSTEM and (not sub or f".{sub} " in draft.SYSTEM), tid
+    assert "no technique is better than a guessed one" in prompt
+    assert "never on a detection that names a built-in check" in prompt
+
+
+def test_an_answers_techniques_are_in_the_draft_and_its_header():
+    detections = (
+        "- id: odd-file\n  title: A file in the upload folder\n"
+        "  snapshot: {section: web_files, key: {glob: '*/uploads/*.php'}, state: added}\n"
+        "  likelihood_ratio: 8\n  attack: [T1505.003]\n"
+    )
+    answer = _answer(attack=["T1190"], detections_yaml=detections)
+    said = f"https://access.redhat.com/security/cve/{CVE}"
+    found = [draft.Source("Red Hat", said, 1, None, "u", draft._urls(said))]
+    checked = draft.check(json.dumps(answer), found, set(), [CVE])
+    assert checked.problems == []
+    decision = decisions.Decision(
+        1, "2026-11-08T18:53:00Z", (CVE,), "judge", (), "approve", "", "jch"
+    )
+    made = draft.Draft(decision, [CVE], found, checked, [])
+    text = draft.render(made, "2026-11-09")
+    assert "# ATT&CK techniques, the AI's choice (check each against the sources):" in text
+    assert "#   the threat: T1190 Exploit Public-Facing Application" in text
+    assert "#   detection odd-file: T1505.003 Server Software Component: Web Shell" in text
+    assert "attack:\n- T1190\n" in text

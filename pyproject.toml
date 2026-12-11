@@ -30,7 +30,11 @@ include = ["drafter*"]
 [tool.setuptools.package-data]
 # The set-aside list (plan D3) and the third-party watch list, read at run time.
 # The candidate page's template, stylesheet, mark and fonts (OFL, licence beside them).
-drafter = ["setaside.toml", "thirdparty.toml", "templates/*.j2", "static/*", "static/fonts/*"]
+# The checker's ATT&CK names, copied beside its pack format (plans/attack-ids-2026-12-11.md).
+drafter = [
+  "setaside.toml", "thirdparty.toml", "templates/*.j2", "static/*", "static/fonts/*",
+  "checkerformat/attack_techniques.json",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

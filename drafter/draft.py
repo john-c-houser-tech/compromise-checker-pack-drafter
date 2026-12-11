@@ -27,6 +27,7 @@ import json
 import re
 import sqlite3
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import yaml
@@ -396,6 +397,7 @@ SCHEMA = {
     "type": "object",
     "properties": {
         "title": {"type": "string"},
+        "attack": {"type": "array", "items": {"type": "string"}},
         "mitigations_yaml": {"type": "string"},
         "detections_yaml": {"type": "string"},
         "remediation": {"type": "array", "items": {"type": "string"}},
@@ -413,6 +415,7 @@ SCHEMA = {
     },
     "required": [
         "title",
+        "attack",
         "mitigations_yaml",
         "detections_yaml",
         "remediation",
@@ -422,6 +425,34 @@ SCHEMA = {
     ],  # fmt: skip
     "additionalProperties": False,
 }
+
+
+def techniques() -> dict[str, str]:
+    """The ATT&CK techniques a pack may name, with their names: the checker's names file,
+    copied beside its format (drafter/checkerformat/attack_techniques.json)."""
+    names = Path(packformat.__file__).with_name("attack_techniques.json")
+    held = json.loads(names.read_text(encoding="utf-8"))
+    return {tid: str(t["name"]) for tid, t in held["techniques"].items()}
+
+
+def _techniques_text() -> str:
+    """Each technique with its sub-techniques on one line ("T1003 OS Credential Dumping: .008
+    /etc/passwd and /etc/shadow" is T1003.008): the parent's name isn't said again, which
+    leaves the per-draft cap more room for sources (plans/attack-ids-2026-12-11.md, E.1)."""
+    groups: dict[str, list[tuple[str, str]]] = {}
+    for tid, name in techniques().items():
+        groups.setdefault(tid.split(".")[0], []).append((tid, name))
+    lines = []
+    for parent, items in groups.items():
+        own = next((name for tid, name in items if tid == parent), None)
+        subs = [(tid, name) for tid, name in items if tid != parent]
+        line = f"  {parent} {own or subs[0][1].split(': ', 1)[0] + ' (only its sub-techniques)'}"
+        if subs:
+            line += ": " + "; ".join(
+                f".{tid.split('.')[1]} {name.split(': ', 1)[-1]}" for tid, name in subs
+            )
+        lines.append(line)
+    return "\n".join(lines)
 
 
 def _vocabulary_text() -> str:
@@ -499,6 +530,13 @@ Rules:
   pack's own rules weigh at most 20.
 - weights: one entry for each detection, its id and one sentence on why that sign,
   on a host exposed to this threat, is that much more likely to mean compromise.
+- MITRE ATT&CK techniques, by ID, only from the list at the end, at most three each,
+  most telling first. attack: what exploiting this threat is, as the sources describe
+  how it is reached (T1190 for a flaw a request to a public service reaches, T1068 for
+  a local privilege escalation); [] if they don't say. On each of the pack's own rules
+  (events or snapshot), attack: what its findings are evidence of, if one fits; never
+  on a detection that names a built-in check, which keeps the check's own. Name only
+  what the sources support: no technique is better than a guessed one.
 - mitigations_yaml and detections_yaml are YAML lists, in the format below.
 - Write plainly, for a server administrator. Each remediation item is one or two
   sentences.
@@ -507,7 +545,10 @@ What the tool has, at checker commit {CHECKER_COMMIT[:12]}:
 {_vocabulary_text()}
 
 The pack format, as the tool reads it:
-{packformat.__doc__}"""
+{packformat.__doc__}
+The ATT&CK techniques a pack may name (Enterprise, as the tool has it). A
+sub-technique's ID is its parent's with the suffix shown: T1003 with .008 is T1003.008.
+{_techniques_text()}"""
 
 
 def _data(text: str) -> str:
@@ -603,6 +644,7 @@ def _check(text: str, found: list[Source], names: set[str], cves: list[str]) -> 
         "title": answer["title"],
         "published": dt.date(2026, 1, 1),
         "cves": cves,
+        "attack": answer["attack"],
         "exposure": _EXPOSURE,
         "mitigations": out.mitigations,
         "detections": out.detections,
@@ -1117,6 +1159,11 @@ def render(d: Draft, made: str) -> str:
             )
             wrapped = _wrap(f"{name} ({what}) at {det.get('likelihood_ratio', '?')}: {why}")
             lines += [f"#   - {wrapped[0]}"] + [f"#     {line}" for line in wrapped[1:]]
+    named = [(where, t) for where, ids in _attack_named(d.checked) for t in ids]
+    if named and not d.checked.problems:
+        known = techniques()
+        lines.append("# ATT&CK techniques, the AI's choice (check each against the sources):")
+        lines += [f"#   {where}: {t} {_comment(known.get(t, '?'))}" for where, t in named]
     if d.checked.problems:
         lines.append("# NOT USABLE: the last answer was refused:")
         lines += [f"#   {_comment(p)}" for p in d.checked.problems]
@@ -1131,6 +1178,7 @@ def render(d: Draft, made: str) -> str:
             lines += [f"#   - {wrapped[0]}"] + [f"#     {line}" for line in wrapped[1:]]
     body = {
         "title": answer["title"],
+        "attack": answer["attack"],
         "mitigations": d.checked.mitigations,
         "detections": d.checked.detections,
         "remediation": answer["remediation"],
@@ -1145,6 +1193,18 @@ def render(d: Draft, made: str) -> str:
         ]
         return "\n".join(lines + kept) + "\n"
     return "\n".join(lines) + "\n" + text
+
+
+def _attack_named(checked: Checked) -> list[tuple[str, list]]:
+    """Where the answer names techniques: the threat, then each detection that does."""
+    answer = checked.answer or {}
+    found = [("the threat", answer.get("attack"))]
+    found += [
+        (f"detection {d.get('id')}", d.get("attack"))
+        for d in checked.detections
+        if isinstance(d, dict)
+    ]
+    return [(where, [str(t) for t in ids]) for where, ids in found if isinstance(ids, list) and ids]
 
 
 def _wrap(text: str, width: int = 80) -> list[str]:
