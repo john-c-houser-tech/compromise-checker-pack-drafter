@@ -376,14 +376,16 @@ LIMITS: dict[tuple[str, ...], str] = {
         " one the owner named) runs inside those servers' own services. Not what a Java"
         " server (Tomcat, Jetty, JBoss) or another application server (Gunicorn, Node)"
         " starts, even as www-data. Programs that have ended show only if the server's audit"
-        " log records program starts, which is off unless the owner set it up; there, any"
+        " log records program starts, which it does only if the owner added audit rules for it"
+        " (Ubuntu and RHEL ship none); there, any"
         " web account's count, whatever the server. Only suspicious programs count: an"
         " interactive shell or a hostile command, a download or network tool, a scheduler,"
         " reconnaissance, an interpreter, or a program run from /tmp, a web root or a home."
     ),
     ("process.exec",): (
-        "only from an audit log that records program starts, which is off unless the owner"
-        " set it up, and by default only the web accounts' starts."
+        "only from the server's audit log, which records program starts only if the owner"
+        " added audit rules for it (Ubuntu and RHEL ship none). Of those recorded, the checker"
+        " reads the web accounts' unless the owner chose more accounts."
     ),
     ("web.request", "web.exploit", "web.new_script_hit"): (
         "only from nginx's and Apache's access logs in the common or combined format (not"
@@ -413,7 +415,8 @@ LIMITS: dict[tuple[str, ...], str] = {
     ("web.errors",): (
         "20 or more from one network within five minutes: 5xx answers in the access logs"
         " above, with their limits, or nginx's error-log lines about a backend (one it couldn't"
-        " reach, or that crashed or closed the connection). Errors an application writes only"
+        " reach, or that crashed or closed the connection). The two"
+        " don't add up: the error log counts only for a network with no 5xx answer. Errors an application writes only"
         " to its own log don't count."
     ),
     ("web.error",): (

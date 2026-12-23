@@ -726,6 +726,7 @@ FACTS = {
         'diff = context.changes("web_files") or {}',
         "answered = status >= 500 or (200 <= status < 300 and script)",
         '"upstream" in (f.get("message") or "")',
+        "answered.get(network) or upstream.get(network)",
         "ERROR_BURST = 20\nERROR_WINDOW = timedelta(minutes=5)",
     ),
     "checker/events.py": (
@@ -751,6 +752,8 @@ FACTS = {
         'if item.get("place") in SCRATCH and item.get("type") == "-" and item.get("kind"):',
     ),
     "checker/checks/processes.py": ("if not _is_shell(p) and not same:",),
+    # recording program starts takes audit rules, which the owner installs
+    "docs/auditd-web.rules": ("# Install as root:", "-S execve,execveat -F euid=www-data"),
     "checker/checks/network.py": ("if not _open(sock) or str(_address(",),
 }
 
