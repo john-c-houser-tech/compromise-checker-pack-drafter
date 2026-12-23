@@ -220,7 +220,7 @@ def read(text: str, found: list[Source]) -> dict | None:
         elif verdict == "yes" and not shown:
             doubt = "the AI said yes but named no sign"
         elif verdict == "yes" and all(s["strength"] == "weak" for s in shown):
-            doubt = "only signs that healthy servers show too"
+            doubt = "the signs shown are ones healthy servers show too"
         if doubt:
             verdict, chance, reason = "unsure", None, doubt
         return {
@@ -228,7 +228,7 @@ def read(text: str, found: list[Source]) -> dict | None:
             "chance": chance,
             "reason": reason,
             # Use this offers the line the card shows, when all of it can be stood behind.
-            "usable": verdict == "yes" and not dropped,
+            "usable": verdict == "yes" and not dropped and not over,
             "signs": shown,
             "dropped": dropped,
             "over": over,
@@ -299,9 +299,10 @@ def record(decided: list[Decision], said: dict[int, dict | None]) -> dict[str, t
     counts = {"yes": [0, 0], "no": [0, 0]}
     done = set()
     for d in decided:
-        if d.cves in done:
+        replaced = not done.isdisjoint(d.cves)  # a CVE may have joined or left since
+        done.update(d.cves)
+        if replaced:
             continue
-        done.add(d.cves)
         verdict = (said.get(d.id) or {}).get("verdict")
         if verdict in counts:
             counts[verdict][1] += 1

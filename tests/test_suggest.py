@@ -584,6 +584,7 @@ def test_use_this_with_nothing_to_use_or_a_changed_threat_keeps_what_was_typed(p
     assert response.status == 409 and "threat changed" in html and "typed</textarea>" in html
     response, html = _use(page, cves="CVE-2026-1111", signs="", leaves="typed")
     assert response.status == 409 and "what it would leave: typed" in html
+    assert _use(page, after="x")[0].status == 400
     assert _use(page, token="x")[0].status == 403  # noqa: S106 - a wrong one
 
 
@@ -648,6 +649,22 @@ def test_yeses_and_noes_are_counted_apart_each_threat_once():
             {6: "yes", 5: "yes", 4: "no", 3: "unsure", 2: "yes"}.items()}  # fmt: skip
     said[1] = None
     assert suggest.record(newest_first, said) == {"yes": (1, 2), "no": (1, 1)}
+
+
+def test_a_threat_a_cve_joined_counts_once():
+    def one(n, cves, verdict):
+        return decisions.Decision(n, "t", cves, "judge", (), verdict, "", "jch")
+
+    said = {n: {"verdict": "yes"} for n in (1, 2, 3)}
+    joined = [one(2, ("a", "b"), "reject"), one(1, ("a",), "approve")]
+    assert suggest.record(joined, said)["yes"] == (0, 1)
+    split = [one(3, ("b",), "approve"), one(2, ("a",), "approve"), one(1, ("a", "b"), "reject")]
+    assert suggest.record(split, said)["yes"] == (2, 2)
+
+
+def test_use_this_isnt_offered_when_a_sign_was_cut():
+    got = suggest.read(json.dumps({**GOOD, "signs": [GOOD["signs"][0]] * 9}), [])
+    assert got["verdict"] == "yes" and got["over"] == 1 and got["usable"] is False
 
 
 def test_schema_10_moves_up_and_keeps_its_decisions(tmp_path):

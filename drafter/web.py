@@ -813,6 +813,10 @@ def _use_post(handler: Handler, fields: dict[str, str]) -> None:
     """Put the AI's line in the "What would it leave" box, for the person to edit.
     Nothing is recorded, and nothing is sent anywhere."""
     site = handler.site
+    after = _seen(fields)
+    if after is None:
+        handler._text(HTTPStatus.BAD_REQUEST, "the form couldn't be read")
+        return
     try:
         store = Store(site.store_path, read_only=True)
     except (StoreError, sqlite3.Error) as exc:
@@ -829,7 +833,7 @@ def _use_post(handler: Handler, fields: dict[str, str]) -> None:
         status, error = HTTPStatus.OK, None
         if threat is None:
             status, error = HTTPStatus.CONFLICT, "That threat changed since the page loaded."
-        elif found is not None and found.id > (_seen(fields) or 0):
+        elif found is not None and found.id > after:
             status = HTTPStatus.CONFLICT
             error = "A newer answer came since the page loaded; it is below."
         elif found is None or not found.shown["usable"]:
