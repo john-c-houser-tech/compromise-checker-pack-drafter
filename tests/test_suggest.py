@@ -15,6 +15,7 @@ from drafter import cli, decisions, draft, suggest, web
 from drafter.feeds import Context
 from drafter.store import _SCHEMA, _STEPS, Store
 from tests.conftest import NOW, FakeFetcher
+from tests.test_candidates import _nvd, _pkg, _vendor
 from tests.test_draft import CVE, KEY, Provider, _cve, _threat, message
 from tests.test_web import PHP, Page, _card_html, _seed
 
@@ -95,8 +96,9 @@ def test_what_the_checker_doesnt_have_and_made_up_quotes_are_not_shown(seeded):
 def test_a_near_miss_id_is_read_and_cut_signs_are_counted(seeded):
     base = GOOD["signs"][0]
     check, (_, variants) = next((k, v) for k, v in suggest.vocabulary.CHECKS.items() if v[1])
-    names = [f"{check}.{variants[0]}", f"{check} ({variants[0]})", f"`{check}`", check]
-    answer = {**GOOD, "signs": [{**base, "seen_by": n} for n in names * 3]}
+    v = variants[0]
+    names = [f"{check}.{v}", f"{check}({v})", f"{check}:{v}", f'"{check}"', f"`{check}`.", check]
+    answer = {**GOOD, "signs": [{**base, "seen_by": n} for n in names * 2]}
     shown = _ask(seeded, Provider(_reply(answer))).shown
     assert {s["seen_by"] for s in shown["signs"]} == {check}
     assert len(shown["signs"]) == 8 and shown["over"] == 4 and shown["dropped"] == 0
@@ -145,9 +147,12 @@ def test_linked_pages_are_sent_and_fitted(seeded, monkeypatch):
     assert "L0" in sent and "L5" not in sent
 
 
-def test_a_200_that_isnt_the_apis_is_settled_and_said(seeded):
+@pytest.mark.parametrize(
+    ("kind", "text"), [("text/html", "<p>hi</p>"), ("application/json", '{"error": "proxy"}')]
+)
+def test_a_200_that_isnt_the_apis_is_settled_and_said(seeded, kind, text):
     def page(request):
-        return httpx2.Response(200, headers={"content-type": "text/html"}, text="<p>hi</p>")
+        return httpx2.Response(200, headers={"content-type": kind}, text=text)
 
     p = Provider()
     p.handler = page
@@ -325,6 +330,41 @@ def test_a_failed_second_try_leaves_the_first_answer_up(page):
     card = _card_html(page.request("GET")[1], PHP[0])
     assert "A shell started by" in card and "brought no usable answer (HTTP 529)" in card
     assert 'name="after" value="2"' in card
+
+
+def _joined(page):
+    """The hourly run, mid-request: a lower-numbered CVE joins, so the card's anchor moves."""
+    s = Store(page.site.store_path)
+    cve = "CVE-2026-100001"
+    _nvd(s, cve, "2026-10-21T00:00:00.000000Z")
+    _vendor(s, cve, "ubuntu", [_pkg("ubuntu:24.04", "php8.3")])
+    _vendor(s, cve, "redhat", [_pkg("rhel:9", "php")])
+    s.close()
+
+
+@pytest.mark.parametrize("typed", ["", "half an answer"])
+def test_a_threat_that_changes_while_asked_loses_nothing(page, typed):
+    def reply(body):
+        _joined(page)
+        return message(body, GOOD)
+
+    page.provider.replies = [reply]
+    response, html = _press(page, leaves=typed)
+    assert response.status == 409
+    top = html[: html.index('id="judge"')]
+    assert "changed while the AI was asked" in top and "A shell started by" in top
+    assert f"{typed}</textarea>" in _card_html(html, "CVE-2026-100001")
+
+
+def test_a_failure_while_the_threat_changes_is_said(page):
+    def reply(body):
+        _joined(page)
+        return message(body, text="not json")
+
+    page.provider.replies = [reply]
+    response, html = _press(page, leaves="typed")
+    assert response.status == 409 and "typed</textarea>" in html
+    assert "No suggestion: no usable answer" in html[: html.index('id="judge"')]
 
 
 def test_signs_that_couldnt_be_used_dont_read_as_nothing_to_see(page):

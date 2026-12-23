@@ -17,6 +17,7 @@ from __future__ import annotations
 import datetime as dt
 import html
 import json
+import re
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -136,11 +137,14 @@ def _flat(text: str) -> str:
 def _id(name: str) -> str:
     """The id in a seen_by: "files.web (new_script)" and "files.web.new_script" both
     name files.web, one of whose variants is new_script."""
-    name = (name.split() or [""])[0].strip("`,:;")
-    check, _, variant = name.rpartition(".")
-    if known(name) is None and variant in vocabulary.CHECKS.get(check, ("", ()))[1]:
+    found = re.search(r"[a-z0-9_]+(?:\.[a-z0-9_]+)*", name)
+    first = found[0] if found else ""
+    if known(first) is not None:
+        return first
+    check, _, variant = first.rpartition(".")
+    if variant in vocabulary.CHECKS.get(check, ("", ()))[1]:
         return check
-    return name
+    return first
 
 
 def known(name: str) -> str | None:

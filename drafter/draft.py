@@ -997,8 +997,13 @@ def send(client: Any, worst: float, settle: Callable[..., bool], **request: Any)
 
     try:
         response = client.messages.create(**request)
-        if not isinstance(response, anthropic.types.Message):
-            # An HTTP 200 that isn't the API's JSON (a proxy's page) comes back as text.
+        if (
+            not isinstance(response, anthropic.types.Message)
+            or not isinstance(response.content, list)
+            or response.usage is None
+        ):
+            # An HTTP 200 that isn't the API's (a proxy's): a page comes back as text,
+            # and any JSON object as a Message with nothing in it.
             raise TypeError("the answer isn't a message")
         return response
     except anthropic.APIStatusError as exc:

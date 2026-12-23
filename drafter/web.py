@@ -711,6 +711,16 @@ def _source_post(handler: Handler, fields: dict[str, str]) -> None:
         store.close()
 
 
+def _changed_meanwhile(trouble: str | None, asked: suggest.Suggestion | None) -> str:
+    """What to say when the threat changed while the AI was asked about it: its new
+    card won't show the answer, which is about the old CVEs, so it is given here."""
+    text = "That threat changed while the AI was asked. "
+    if trouble or asked is None or asked.shown is None:
+        return text + (trouble or "")
+    signs = " ".join(s["sign"] for s in asked.shown["signs"]) or "no signs it could name."
+    return f"{text}Its answer, about the threat as it was: {signs} {asked.shown['why']}"
+
+
 def _suggest_post(handler: Handler, fields: dict[str, str]) -> None:
     """Ask the AI what the threat on this card would leave on a server."""
     site = handler.site
@@ -746,7 +756,7 @@ def _suggest_post(handler: Handler, fields: dict[str, str]) -> None:
                 status = HTTPStatus.CONFLICT
                 trouble = "That threat changed since the page loaded; nothing was asked."
                 if not kept["anchor"]:
-                    trouble += " Now " + _typed(fields)
+                    trouble += " As for what you wrote: " + _typed(fields)
             else:
                 newest = suggest.last(store, cves)
                 # Newer than the page showed (a double click, another tab): show that
@@ -759,6 +769,14 @@ def _suggest_post(handler: Handler, fields: dict[str, str]) -> None:
                     except draft.DraftError as exc:
                         status = HTTPStatus.BAD_GATEWAY
                         trouble = f"No suggestion: {exc}."
+                    # Asking takes a while: the hourly run may have changed the threat.
+                    data = view(site, store)
+                    if find(data["shown"], fields["kind"], cves, families, fields["signs"]) is None:
+                        status = HTTPStatus.CONFLICT
+                        trouble = _changed_meanwhile(trouble, suggest.last(store, cves))
+                        kept["anchor"] = nearest(data["shown"], cves)
+                        if not kept["anchor"]:
+                            trouble += " As for what you wrote: " + _typed(fields)
         if trouble is None and not (fields["reason"].strip() or fields["leaves"].strip()):
             handler.send_response(HTTPStatus.SEE_OTHER)
             handler.send_header("Location", f"/#{anchor(threat)}")
