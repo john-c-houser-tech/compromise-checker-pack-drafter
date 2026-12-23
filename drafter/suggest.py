@@ -99,8 +99,8 @@ Rules:
   - seen_by: exactly one id from the lists below that would show it: a built-in check,
     an event type or a snapshot section. If nothing listed would show it, it isn't a
     sign: leave it out, and say so in why. Check it against the limits at the end: a
-    sign they rule out for this software isn't a sign either. Give the id alone
-    (web.worker_child), with no variant, field or other word after it.
+    sign they rule out for this software, whatever its owner set up, isn't one either. Give the
+    id alone (web.worker_child), with no variant, field or other word after it.
   - strength: "specific" if it points to this threat (a log line or file this attack in
     particular leaves); "general" if any break-in that ran code would leave it (a
     shell started by a web server); "weak" if healthy servers show it too (a crash, a

@@ -690,7 +690,20 @@ def test_schema_10_moves_up_and_keeps_its_decisions(tmp_path):
 
 def test_the_limits_are_sent_and_name_what_the_checker_has(seeded):
     assert all(suggest.known(i) is not None for ids in vocabulary.LIMITS for i in ids)
-    assert all(text in suggest.SYSTEM for text in vocabulary.LIMITS.values())
+    limits = suggest.SYSTEM.split("The limits: where these stop seeing.")[1]
+    said = {i: "" for i in ("web.worker_child", "web.exploit", "files.web", "web.request")}
+    for line in limits.splitlines()[2:]:
+        ids, _, text = line.strip().partition(": ")
+        for i in ids.split(", "):
+            said[i] = said.get(i, "") + text
+    assert set(said) == {i for ids in vocabulary.LIMITS for i in ids}
+    # what the first answers got wrong (Axis and Apache, 2026-12-23), or nearly would have
+    java = "Not what a Java server (Tomcat, Jetty, JBoss) or another application server"
+    assert java in said["web.worker_child"] and "even as www-data" in said["web.worker_child"]
+    assert "%3F, a line break, request smuggling" in said["web.exploit"]
+    assert "Tomcat's webapps and other application folders aren't among" in said["files.web"]
+    assert "a script in an upload" in said["files.web"] and "show at once" in said["files.web"]
+    assert "only if the owner chose to share them" in said["web.request"]
     # the reasoning is written before the verdict, in the order the schema gives
     order = list(suggest.SCHEMA["properties"])
     assert order == suggest.SCHEMA["required"] and order[0] == "why"
@@ -707,6 +720,8 @@ FACTS = {
         "and bool(WEB_UNIT.search(",
         "if uid not in webs:",
         'diff = context.changes("web_files") or {}',
+        "answered = status >= 500 or (200 <= status < 300 and script)",
+        "ERROR_BURST = 20\nERROR_WINDOW = timedelta(minutes=5)",
     ),
     "checker/events.py": (
         "status >= 500\n            or attacks\n            or agent_attacks\n"
@@ -723,6 +738,11 @@ FACTS = {
         'choice = run.settings.get("exec_records") or "web"',
         r'(rb"\bunion\b[\s+/*]+(?:all[\s+/*]+)?select\b|\bsleep\s*\(\s*\d")'[1:-1],
     ),
+    "checker/checks/files.py": (
+        'UPLOADS = re.compile(r"/(?:uploads?|files|media|images?|tmp|cache|wp-content/uploads)/"',
+        'if item.get("place") in SCRATCH and item.get("type") == "-" and item.get("kind"):',
+    ),
+    "checker/checks/processes.py": ("if not _is_shell(p) and not same:",),
     "checker/checks/network.py": ("if not _open(sock) or str(_address(",),
 }
 
