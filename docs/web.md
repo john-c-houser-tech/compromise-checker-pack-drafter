@@ -150,6 +150,11 @@ The box stays the person's to fill, and a suggestion never approves or rejects.
 
 - **What is sent:** the vendors' own records for the card's CVEs and the pages they
   link to, fetched by B.1's rules (`docs/draft.md`). Never anything typed on the page.
+- **What the AI is told about the checker:** the title of every check, event type and
+  snapshot section, and for the ones suggestions lean on most, where they stop seeing
+  (`LIMITS` in `drafter/vocabulary.py`): Java servers aren't among the web servers whose
+  child programs are checked, access logs are read only if the owner shares them, and so
+  on. It writes its reasoning before its verdict. Drafts aren't given these limits yet.
 - **What is shown:** each sign names the built-in check, event type or snapshot
   section that would show it; one naming anything the checker doesn't have is left
   out and counted. It says whether the sign points to this threat, could come from any

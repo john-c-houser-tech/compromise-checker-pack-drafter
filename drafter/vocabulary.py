@@ -6,7 +6,8 @@ and a draft naming anything else is refused.
 
 Checks and sections: generated from checker.checks.load_checks() and
 checker.snapshot.SECTIONS at that commit (scripts/vocabulary.py). Events: the types
-and fields checker/events.py writes there, those a threat's detection can use.
+and fields checker/events.py writes there, those a threat's detection can use. LIMITS:
+written by hand from the checker's code there.
 """
 
 from __future__ import annotations
@@ -363,6 +364,60 @@ SECTIONS: dict[str, str] = {  # name: what it holds
     "mail_config": "mail server settings: relay host, trusted networks, relay restrictions, services",
 }
 
+
+# What the names above don't say: where a check, event or section stops seeing. Written
+# by hand from the checker's code at the pinned commit, for the ones suggestions lean on
+# most (John, 2026-12-23: "a web worker started a shell" was read as covering Java, which
+# it doesn't). tests/test_suggest.py holds the facts they rest on to that commit.
+LIMITS: dict[tuple[str, ...], str] = {
+    ("web.worker_child",): (
+        "only what nginx, Apache or PHP (php-fpm, php-cgi, lsphp) starts, or a web account"
+        " (www-data, apache, nginx, http, wwwrun, lighttpd, or one the owner named). Not what"
+        " a Java server (Tomcat, Jetty, JBoss) or another application server or daemon starts"
+        " under an account of its own. It sees programs still running when the server is"
+        " read; ones that have ended only if the server's audit log records program starts,"
+        " which is off unless the owner set it up."
+    ),
+    ("process.exec",): (
+        "only from an audit log that records program starts, which is off unless the owner"
+        " set it up, and by default only the web accounts' starts."
+    ),
+    ("web.request", "web.exploit", "web.new_script_hit"): (
+        "only from nginx's and Apache's access logs, and only if the owner chose to share"
+        " them. An application server's own access log (Tomcat's) isn't read. A log line"
+        " never holds a request's body, nor its headers other than the referrer and user"
+        " agent. Query values are masked. A request is kept only if it was answered with a"
+        " server error (5xx), carries an attack string web.exploit knows, is for a script (.php,"
+        " .jsp, .cgi and the like), or was answered from a hidden or backup file; every other"
+        " one is only counted, so no rule can match it."
+    ),
+    ("web.exploit",): (
+        "only these attack strings: path traversal (../), PHP code and PHP stream wrappers,"
+        " JNDI lookups (Log4Shell), Shellshock, a shell command after a separator, a NUL"
+        " byte, and SQL's UNION SELECT and SLEEP(). Other odd encodings (%3F, a line break),"
+        " request smuggling and serialized objects go unnoticed."
+    ),
+    ("web.error",): (
+        "only nginx's, Apache's and PHP's error logs, not an application's or a Java server's own."
+    ),
+    ("files.web", "web_files", "web.new_script_hit"): (
+        "only scripts and programs inside web roots: the folders the owner named, or else"
+        " /var/www, /srv/www, /srv/http and /usr/share/nginx/html. Tomcat's webapps and"
+        " other application folders aren't among them unless the owner named them. A new or"
+        " changed script shows only against an earlier reading of the same server."
+    ),
+    ("process.reverse_shell", "process.executable"): (
+        "any account's processes, whatever started them, but only ones still running when"
+        " the server is read."
+    ),
+    ("files.scratch",): (
+        "any account's files, but only those still there when the server is read."
+    ),
+    ("net.peer", "net.metadata", "peers"): (
+        "only connections open at the moment the server is read, so a short one is almost"
+        " always missed."
+    ),
+}
 
 # C.1: each check's bands, its lowest and highest, as the checker's docs/checks.md
 # gives them at the pinned commit: its Band column and the bands its What column
