@@ -277,12 +277,10 @@ def view(site: Site, store: Store) -> dict:
                 ),
             }
         )
-    said = {d.id: suggest.said_before(store, d.cves, d.decided_at) for d in decided}
-    went = [suggest.agreed(said[d.id]["verdict"], d.verdict) for d in decided if said[d.id]]
+    said = {d.id: suggest.seen(store, d) for d in decided}
     return {
         "said": said,
-        "agreed": went.count(True),
-        "judged": len(went) - went.count(None),
+        "went": suggest.record(decided, said),
         "since": since[:10],
         "days": site.days,
         "notes": needing_a_look(store, now),
@@ -624,6 +622,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.site.by,
                     timeutil.fmt(self.site.now()),
                     leaves=fields["leaves"],
+                    ai_seen=_seen(fields),
                 )
             except decisions.DecisionError as exc:
                 name = ", ".join(threat.families) or "?"
@@ -736,9 +735,8 @@ def _suggest_post(handler: Handler, fields: dict[str, str]) -> None:
     if site.ai is None:
         handler._text(HTTPStatus.SERVICE_UNAVAILABLE, "suggestions need an API key: docs/web.md")
         return
-    try:
-        after = int(fields["after"])
-    except ValueError:
+    after = _seen(fields)
+    if after is None:
         handler._text(HTTPStatus.BAD_REQUEST, "the form couldn't be read")
         return
     try:
@@ -805,6 +803,12 @@ def _suggest_post(handler: Handler, fields: dict[str, str]) -> None:
         store.close()
 
 
+def _seen(fields: dict[str, str]) -> int | None:
+    """The latest suggestion the form's card showed (0: none), or None if it can't say."""
+    after = fields.get("after", "")
+    return int(after) if re.fullmatch(r"[0-9]{1,15}", after) else None
+
+
 def _use_post(handler: Handler, fields: dict[str, str]) -> None:
     """Put the AI's line in the "What would it leave" box, for the person to edit.
     Nothing is recorded, and nothing is sent anywhere."""
@@ -825,11 +829,14 @@ def _use_post(handler: Handler, fields: dict[str, str]) -> None:
         status, error = HTTPStatus.OK, None
         if threat is None:
             status, error = HTTPStatus.CONFLICT, "That threat changed since the page loaded."
-        elif found is None or not found.shown["leaves"]:
+        elif found is not None and found.id > (_seen(fields) or 0):
+            status = HTTPStatus.CONFLICT
+            error = "A newer answer came since the page loaded; it is below."
+        elif found is None or not found.shown["usable"]:
             status, error = HTTPStatus.CONFLICT, "There is no line to use any more."
         else:
             # After what is typed already, never over it; once, however often it is pressed.
-            typed, line = fields["leaves"].strip(), found.shown["leaves"]
+            typed, line = fields["leaves"].strip(), found.shown["reason"]
             both = typed if line in typed else f"{typed} {line}".strip()
             if len(both) > decisions.MAX_LEAVES:
                 status = HTTPStatus.BAD_REQUEST
