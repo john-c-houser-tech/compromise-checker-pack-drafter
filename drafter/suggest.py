@@ -31,7 +31,7 @@ from drafter.store import Store
 MODEL = draft.MODEL
 EFFORT = "medium"  # a short judgement, not a pack
 MAX_TOKENS = 6_000  # output, thinking included
-CAP = 0.30  # $ a suggestion, at its worst (proposed 2026-12-23)
+CAP = 0.30  # $ a suggestion, at its worst (John, 2026-12-23)
 MAX_SIGNS = 8
 MIN_QUOTE = 12  # characters: a shorter "quote" is a word any source holds
 STRENGTHS = ("specific", "general", "weak")

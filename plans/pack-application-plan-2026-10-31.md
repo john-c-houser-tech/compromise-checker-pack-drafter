@@ -226,8 +226,8 @@ first new threat for real, through review, proof and John's signature.
   accurate (Sonnet gave NVD's score to CISA and cited another CVE's page).
   **Suggest signs (John, 2026-12-23):** a button on the decide form asks the AI what
   an attack would leave on a server, before the decision; the person still writes the
-  answer and decides. It counts in the same $10 and $5. Its own cap, $0.30 a
-  suggestion, is proposed in the pull request that adds it.
+  answer and decides. It counts in the same $10 and $5. Its own cap is $0.30 a
+  suggestion, at its worst (John, 2026-12-23).
 - **D7. Where does it run? DECIDED (John, 2026-11-07), for now:** on the laptop,
   a systemd user timer about hourly, each feed read from a saved position so a
   closed laptop only delays it; no public login page. Reconsider if the tool gets
