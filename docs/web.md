@@ -143,8 +143,9 @@ window, 30 days by default).
 
 "What would it leave on a server?" is the hardest question on the card, and it comes
 before any draft. **Suggest signs**, on the form, asks the AI that one question and
-shows the answer above the form: the signs, or that it found nothing the checker
-could see, and why. A failed later try never hides an answer already there.
+shows one line above the form: **Likely yes**, **Likely no** or **Unsure**, the chance,
+and the reason in a few words. The signs, the reasoning and what the sources leave open
+are folded under Details. A failed later try never hides an answer already there.
 The box stays the person's to fill, and a suggestion never approves or rejects.
 
 - **What is sent:** the vendors' own records for the card's CVEs and the pages they
@@ -155,6 +156,19 @@ The box stays the person's to fill, and a suggestion never approves or rejects.
   break-in that ran code, or shows on healthy servers too. A quote is looked up in the
   sources sent: found, it is shown with its source, for the person to judge whether it
   supports the sign; otherwise the sign reads as the AI's inference.
+- **The chance** is the AI's own estimate that an attack leaves signs the checker could
+  use, not a measured rate. 70% and up reads *Likely yes*, 30% and down *Likely no*. An
+  answer its signs don't bear out reads *Unsure*, with why and without the chance: every
+  sign was left out, or it is a yes with no sign, only weak ones, or one that wasn't weak
+  left out.
+- **Use this**, with a yes none of whose signs were left out (for any reason), puts the
+  reason shown, without the verdict or the chance, in the box after anything typed
+  there, to edit. It records nothing and asks nothing.
+- **How far to trust it:** each decision keeps the latest answer its card showed (schema
+  11), and the Decisions table shows that verdict. Above it, yeses and noes are counted
+  apart, each threat once by its latest decision. The AI only says whether signs are
+  left; a person may reject for another reason ("GitLab, not Ruby"), so the count alone
+  doesn't measure it.
 - **Cost:** one request, no second try, to the drafts' model, at most $0.30 at its
   worst. It counts in the same $10 plan cap and stops at the same $5 mark as drafts
   ([draft.md](draft.md), Spending); `drafter web --past-tell-mark` goes on past the
@@ -216,7 +230,7 @@ only to a threat's current approve.
 
 It is for one person on one laptop (plan D7): it listens on 127.0.0.1 only and has
 no login. Any site open in the same browser could still send a form to it, so a
-decision, an added source or a request for signs is taken only when:
+decision, an added source, a request for signs or a press of Use this is taken only when:
 
 - the `Origin` is the page's own (`--origin`, or 127.0.0.1 and localhost on its
   port), and `Sec-Fetch-Site`, when the browser sends it, says same-origin. (The

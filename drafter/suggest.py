@@ -2,12 +2,14 @@
 an attack through it would leave on a server that the checker could see.
 
 The page's question ("What would it leave on a server?") stays the person's to answer:
-a suggestion is shown beside the box, never put in it, and never approves or rejects.
+a suggestion is shown beside the box, put in it only when the person presses Use this,
+and never approves or rejects.
 
 One request, no second try, no tools, only when the button is pressed. It is sent the
 fetched sources a draft would start from: the vendors' own records, and the linked
 pages of B.1's five kinds. Every sign must name something the checker has (a built-in
-check, an event type or a snapshot section) or it isn't shown as one; a sign the AI
+check, an event type or a snapshot section) or it isn't shown as one. The answer leads
+with a chance, from which the verdict (yes, no or unsure) is worked out here; a sign the AI
 says a source gives must quote it, and the quote is looked up. Spending counts against
 the drafter's one plan cap (D6), with a smaller cap of its own on each request.
 """
@@ -25,6 +27,7 @@ from typing import Any
 
 from drafter import draft, linked, timeutil, vocabulary
 from drafter.checkerformat import CHECKER_COMMIT
+from drafter.decisions import Decision
 from drafter.draft import DraftError, Source
 from drafter.store import Store
 
@@ -34,6 +37,7 @@ MAX_TOKENS = 6_000  # output, thinking included
 CAP = 0.30  # $ a suggestion, at its worst (John, 2026-12-23)
 MAX_SIGNS = 8
 MIN_QUOTE = 12  # characters: a shorter "quote" is a word any source holds
+YES, NO = 70, 30  # a chance at or past these reads "Likely yes" or "Likely no"
 STRENGTHS = ("specific", "general", "weak")
 
 SCHEMA = {
@@ -53,10 +57,12 @@ SCHEMA = {
                 "additionalProperties": False,
             },
         },
+        "chance": {"type": "integer"},
+        "reason": {"type": "string"},
         "why": {"type": "string"},
         "unknowns": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["signs", "why", "unknowns"],
+    "required": ["signs", "chance", "reason", "why", "unknowns"],
     "additionalProperties": False,
 }
 
@@ -89,6 +95,15 @@ Rules:
     burst of errors).
   - quote: if a source says the attack leaves this, the source's own words, copied
     exactly, one short passage. Otherwise "": it is your inference, which is fine.
+- chance: 0 to 100, your estimate of how likely a successful attack, as the sources
+  describe it, is to leave at least one of those signs in a form that tells the server
+  apart from a healthy one. Weak signs alone keep it low, and so does a flaw whose
+  harm lands elsewhere. Use the whole range; near 50 only if the sources leave it open.
+- reason: one plain phrase of at most 15 words for someone who reads nothing else, with
+  no ids. If the chance is over half, name what is left: the strongest of the signs you
+  listed, and only those ("an uploaded script, and a shell started by the web server").
+  Otherwise say why nothing useful is left ("smuggled requests look like normal
+  traffic").
 - why: two to four sentences on how you got there: what the attacker gains, what that
   leaves or doesn't, and what it leaves only where the tool can't look (another
   machine, a browser, an application's own database).
@@ -167,13 +182,17 @@ def read(text: str, found: list[Source]) -> dict | None:
         why = _line(answer["why"], 1500)
         if not isinstance(signs, list) or not isinstance(unknowns, list) or not why:
             return None
+        chance, reason = answer["chance"], _line(answer["reason"], 160)
+        if type(chance) is not int or not 0 <= chance <= 100 or not reason:
+            return None
         said = [(s.name, _flat(s.said)) for s in found]
-        shown, dropped = [], 0
+        shown, dropped, lost = [], 0, False  # lost: one left out that wasn't weak
         for item in signs:
             name = _id(str(item["seen_by"]))
             what, sign = known(name), _line(item["sign"], 400)
             if what is None or item["strength"] not in STRENGTHS or not sign:
                 dropped += 1
+                lost = lost or item["strength"] != "weak"
                 continue
             quote = str(item["quote"])
             flat = _flat(quote)
@@ -189,10 +208,30 @@ def read(text: str, found: list[Source]) -> dict | None:
                     "source": _line(by[0], 200) if by else "",
                 }
             )
+        over, shown = max(0, len(shown) - MAX_SIGNS), shown[:MAX_SIGNS]
+        verdict = "yes" if chance >= YES else "no" if chance <= NO else "unsure"
+        # What the signs that can be shown don't bear out reads unsure, with why, and
+        # without the chance, which was given for the answer as the AI saw it.
+        doubt = None
+        if dropped and not shown:
+            doubt = "the AI named signs, but none the checker has"
+        elif verdict == "yes" and lost:
+            doubt = "the AI counted on a sign the checker doesn't have"
+        elif verdict == "yes" and not shown:
+            doubt = "the AI said yes but named no sign"
+        elif verdict == "yes" and all(s["strength"] == "weak" for s in shown):
+            doubt = "the signs shown are ones healthy servers show too"
+        if doubt:
+            verdict, chance, reason = "unsure", None, doubt
         return {
-            "signs": shown[:MAX_SIGNS],
+            "verdict": verdict,
+            "chance": chance,
+            "reason": reason,
+            # Use this offers the line the card shows, when all of it can be stood behind.
+            "usable": verdict == "yes" and not dropped and not over,
+            "signs": shown,
             "dropped": dropped,
-            "over": max(0, len(shown) - MAX_SIGNS),
+            "over": over,
             "why": why,
             "unknowns": [_line(u, 300) for u in unknowns[:4] if str(u).strip()],
         }
@@ -230,9 +269,45 @@ def last(store: Store, cves: list[str], *, usable: bool = False) -> Suggestion |
     ).fetchone()
     if row is None:
         return None
-    shown = json.loads(row["shown"]) if row["shown"] else None
     return Suggestion(row["id"], row["sent_at"], row["model"], row["cost"],
-                      row["stop_reason"] or "?", shown)  # fmt: skip
+                      row["stop_reason"] or "?", _shown(row["shown"]))  # fmt: skip
+
+
+def _shown(text: str | None) -> dict | None:
+    """What was kept to show. The first answers (2026-12-23) had no verdict."""
+    if not text:
+        return None
+    return {"verdict": None, "chance": None, "reason": "", "usable": False, **json.loads(text)}
+
+
+def seen(store: Store, decision: Decision) -> dict | None:
+    """The answer with a verdict that the card showed when this was decided, or None."""
+    if not decision.ai_seen:
+        return None
+    row = store.db.execute(
+        "SELECT shown FROM ai_suggestion WHERE cves = ? AND shown IS NOT NULL AND id <= ?"
+        " ORDER BY id DESC LIMIT 1",
+        (_key(list(decision.cves)), decision.ai_seen),
+    ).fetchone()
+    shown = _shown(row["shown"]) if row else None
+    return shown if shown and shown["verdict"] else None
+
+
+def record(decided: list[Decision], said: dict[int, dict | None]) -> dict[str, tuple[int, int]]:
+    """How often the person went the AI's way, for its yeses and its noes apart: (went,
+    of). `decided` newest first. Each threat counts once, by its latest decision."""
+    counts = {"yes": [0, 0], "no": [0, 0]}
+    done = set()
+    for d in decided:
+        replaced = not done.isdisjoint(d.cves)  # a CVE may have joined or left since
+        done.update(d.cves)
+        if replaced:
+            continue
+        verdict = (said.get(d.id) or {}).get("verdict")
+        if verdict in counts:
+            counts[verdict][1] += 1
+            counts[verdict][0] += d.verdict == {"yes": "approve", "no": "reject"}[verdict]
+    return {k: (went, of) for k, (went, of) in counts.items()}
 
 
 # asking

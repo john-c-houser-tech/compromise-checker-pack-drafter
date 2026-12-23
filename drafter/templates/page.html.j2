@@ -18,6 +18,7 @@
   </div>
 </header>
 <main>
+{% macro says(shown) %}{{ {"yes": "Likely yes", "no": "Likely no", "unsure": "Unsure"}[shown.verdict] }}{% if shown.chance is not none %} ({{ shown.chance }}% chance){% endif %}{% endmacro %}
 {% if error %}
   <p class="banner banner-error" role="alert">{{ error }}</p>
 {% endif %}
@@ -160,8 +161,12 @@
       {% if mine and kept.note %}<p class="banner banner-error" role="alert">{{ kept.note }}</p>{% endif %}
       {% set sug = c.suggestion %}
       {% if sug %}
-      <section class="suggested" aria-label="Suggested signs">
-        <h4>Suggested by the AI, for you to check</h4>
+      <section class="suggested" aria-labelledby="a-{{ c.anchor }}">
+        <h4 id="a-{{ c.anchor }}">The AI: would it leave signs the checker can see?</h4>
+        <p class="verdict">{% if sug.shown.verdict %}<strong>{{ says(sug.shown) }}:</strong> {{ sug.shown.reason }}{% else %}No verdict: this answer is from before there was one.{% if suggests.on %} Suggest again brings one.{% endif %}{% endif %}
+        {%+ if sug.shown.usable %} <button type="submit" form="f-{{ c.anchor }}" formaction="/use#{{ c.anchor }}" class="btn btn-small" aria-label="Use this for {{ c.name }}">Use this</button>{% endif %}</p>
+        <details><summary>Details</summary>
+        {% if sug.shown.chance is not none %}<p class="when">The chance is the AI's own estimate, not a measured rate.</p>{% endif %}
         {% if sug.shown.signs %}
         <ul>
         {% for s in sug.shown.signs %}
@@ -179,16 +184,17 @@
         {% if sug.shown.signs and sug.shown.dropped %}<p class="when">Left out: {{ sug.shown.dropped }} that named nothing the checker has.</p>{% endif %}
         {% if sug.shown.over %}<p class="when">Left out: {{ sug.shown.over }} more than the most shown.</p>{% endif %}
         <p class="when">Asked {{ sug.sent_at[:16]|replace("T", " ") }} UTC, {{ sug.model }}, ${{ "%.2f"|format(sug.cost) }}.</p>
+        </details>
       </section>
       {% endif %}
       {% if c.asked and not c.asked.shown %}
       <p class="when">The last try, {{ c.asked.sent_at[:16]|replace("T", " ") }} UTC, brought no usable answer ({{ c.asked.stop_reason }}).</p>
       {% endif %}
       {% if not folded %}
-      <form class="decide" method="post" action="/decide">
+      <form class="decide" id="f-{{ c.anchor }}" method="post" action="/decide">
       {% else %}
       <details{% if mine %} open{% endif %}><summary>{{ "Decide anyway" if c.covered else "Decide again" }}</summary>
-      <form class="decide" method="post" action="/decide">
+      <form class="decide" id="f-{{ c.anchor }}" method="post" action="/decide">
       {% endif %}
         <input type="hidden" name="token" value="{{ token }}">
         <input type="hidden" name="kind" value="{{ c.kind }}">
@@ -198,7 +204,7 @@
         <input type="hidden" name="after" value="{{ c.asked.id if c.asked else 0 }}">
         {% if suggests.on %}
         <p class="suggest"><button type="submit" formaction="/suggest#{{ c.anchor }}" class="btn btn-small">{{ "Suggest again" if c.asked else "Suggest signs" }}</button>
-          <span class="when">Asks the AI what an attack would leave on a server. Takes up to a few minutes; at most ${{ "%.2f"|format(suggests.cap) }} (${{ "%.2f"|format(suggests.spent) }} of ${{ "%.2f"|format(suggests.total) }} spent).</span></p>
+          <span class="when">Asks the AI. Up to a few minutes; at most ${{ "%.2f"|format(suggests.cap) }} (${{ "%.2f"|format(suggests.spent) }} of ${{ "%.2f"|format(suggests.total) }} spent).</span></p>
         {% else %}
         <p class="when">Suggest signs is off: no API key (docs/web.md).</p>
         {% endif %}
@@ -234,9 +240,10 @@
 <section class="section" id="history">
   <h2>Decisions <span class="quiet">newest first; kept, never changed</span></h2>
   {% if not history %}<p class="empty">None yet.</p>{% else %}
+  {% if went.yes[1] or went.no[1] %}<p>Where the AI said no, you rejected {{ went.no[0] }} of {{ went.no[1] }}; where it said yes, you approved {{ went.yes[0] }} of {{ went.yes[1] }}. <span class="quiet">Each threat once, by its latest decision. You may reject for other reasons than signs, so read those before counting one against the AI.</span></p>{% endif %}
   <div class="table-wrap">
   <table>
-    <thead><tr><th>When (UTC)</th><th>Verdict</th><th>Threat</th><th>Reason</th><th>Would leave on a server</th><th>By</th></tr></thead>
+    <thead><tr><th>When (UTC)</th><th>Verdict</th><th>Threat</th><th>Reason</th><th>Would leave on a server</th><th>The AI: signs left?</th><th>By</th></tr></thead>
     <tbody>
     {% for d in history %}
       <tr>
@@ -245,6 +252,7 @@
         <td>{{ d.families|join(", ") or "?" }}<br><span class="quiet">{{ d.cves|join(", ") }}</span></td>
         <td>{{ d.reason or "–" }}</td>
         <td>{{ d.leaves or "–" }}</td>
+        <td>{% if said[d.id] %}{{ says(said[d.id]) }}{% else %}–{% endif %}</td>
         <td>{{ d.decided_by }}</td>
       </tr>
     {% endfor %}

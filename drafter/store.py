@@ -17,7 +17,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 _SCHEMA = """
 CREATE TABLE fetches (
@@ -329,6 +329,12 @@ CREATE TABLE ai_suggestion (
 );
 CREATE TRIGGER ai_suggestion_kept BEFORE DELETE ON ai_suggestion
 BEGIN SELECT RAISE(ABORT, 'the record of AI spending is kept'); END;
+""",
+    11: """
+-- The latest finished AI suggestion the card showed when its threat was decided (0:
+-- none; NULL: decided before this was kept, or not on the page), so what the AI said
+-- is set against the decision only if the person could have seen it.
+ALTER TABLE decision ADD COLUMN ai_seen INTEGER;
 """,
 }
 

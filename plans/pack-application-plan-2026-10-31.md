@@ -227,7 +227,11 @@ first new threat for real, through review, proof and John's signature.
   **Suggest signs (John, 2026-12-23):** a button on the decide form asks the AI what
   an attack would leave on a server, before the decision; the person still writes the
   answer and decides. It counts in the same $10 and $5. Its own cap is $0.30 a
-  suggestion, at its worst (John, 2026-12-23).
+  suggestion, at its worst (John, 2026-12-23). **One-line verdict (John, 2026-12-23):**
+  the answer leads with yes, no or unsure and a chance, the rest folded. It decides
+  nothing: the page counts how often John goes its way, its noes apart from its yeses.
+  Letting a confident "no" reject by itself is a later question, after about 20 noes,
+  reading the reasons and not the count alone.
 - **D7. Where does it run? DECIDED (John, 2026-11-07), for now:** on the laptop,
   a systemd user timer about hourly, each feed read from a saved position so a
   closed laptop only delays it; no public login page. Reconsider if the tool gets

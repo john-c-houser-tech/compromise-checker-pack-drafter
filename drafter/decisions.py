@@ -52,6 +52,9 @@ class Decision:
     # An approve's answer to "what would it leave on a server?"; None for a reject,
     # and for an approve made before schema 9 asked.
     leaves: str | None = None
+    # The latest AI suggestion its card showed (ai_suggestion.id; 0: none); None if not
+    # kept (before schema 11).
+    ai_seen: int | None = None
 
 
 @dataclass(frozen=True)
@@ -112,9 +115,10 @@ def record(
     when: str,
     *,
     leaves: str = "",
+    ai_seen: int | None = None,
 ) -> Decision:
     """`leaves`: what the attack would leave on a server; needed to approve, and
-    not kept with a reject."""
+    not kept with a reject. `ai_seen`: the latest AI suggestion the card showed."""
     if threat.kind not in DECIDABLE:
         raise DecisionError(f"a {threat.kind} threat isn't approved or rejected here")
     if verdict not in VERDICTS:
@@ -136,7 +140,7 @@ def record(
     with store.transaction():
         cur = store.db.execute(
             "INSERT INTO decision (decided_at, cves, kind, families, verdict, reason,"
-            " decided_by, signs, leaves) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " decided_by, signs, leaves, ai_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 when,
                 json.dumps(list(cves)),
@@ -147,6 +151,7 @@ def record(
                 by,
                 json.dumps(list(signs)),
                 left,
+                ai_seen,
             ),
         )
     return Decision(
@@ -160,6 +165,7 @@ def record(
         by,
         signs,
         left,
+        ai_seen,
     )
 
 
@@ -167,7 +173,7 @@ def history(store: Store) -> list[Decision]:
     """Every decision, newest first."""
     rows = store.db.execute(
         "SELECT id, decided_at, cves, kind, families, verdict, reason, decided_by, signs,"
-        " leaves"
+        " leaves, ai_seen"
         " FROM decision ORDER BY id DESC"
     ).fetchall()
     return [
@@ -182,6 +188,7 @@ def history(store: Store) -> list[Decision]:
             row["decided_by"],
             None if row["signs"] is None else tuple(json.loads(row["signs"])),
             row["leaves"],
+            row["ai_seen"],
         )
         for row in rows
     ]

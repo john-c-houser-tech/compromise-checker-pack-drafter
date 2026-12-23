@@ -276,3 +276,5 @@ td { overflow-wrap: anywhere; }
 .suggested li { margin: 6px 0; }
 .suggested li .when { display: block; }
 .suggested p { margin: 6px 0; }
+.suggested .verdict { font-size: 1rem; }
+.suggested summary { font-size: 0.85rem; }

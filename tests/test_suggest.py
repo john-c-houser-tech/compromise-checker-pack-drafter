@@ -34,6 +34,8 @@ GOOD = {
             "quote": "A buffer  overflow in the Brotli decoder.",
         },
     ],
+    "chance": 80,
+    "reason": "a shell or other program started by the web server's worker",
     "why": "The flaw runs code in the web server.",
     "unknowns": ["No source describes an attack."],
 }
@@ -165,6 +167,9 @@ def test_a_200_that_isnt_the_apis_is_settled_and_said(seeded, kind, text):
 @pytest.mark.parametrize(
     "text",
     ["not json", "[]", "{}", '{"signs": [1], "why": "x", "unknowns": []}',
+     json.dumps({**GOOD, "why": ""}), json.dumps({**GOOD, "chance": 101}),
+     json.dumps({**GOOD, "chance": True}), json.dumps({**GOOD, "chance": "80"}),
+     json.dumps({**GOOD, "reason": " "}),
      '{"signs": [], "why": "", "unknowns": []}', '{"signs": {}, "why": "x", "unknowns": []}',
      '{"signs": [{"sign": "x", "seen_by": "kernel.segfault", "strength": [], "quote": ""}],'
      ' "why": "x", "unknowns": 3}'],
@@ -372,14 +377,19 @@ def test_signs_that_couldnt_be_used_dont_read_as_nothing_to_see(page):
     page.provider.replies = [_reply({**GOOD, "signs": signs})]
     _press(page)
     _, html = page.request("GET")
-    assert "No usable signs:" in html and "found nothing the checker" not in html
+    assert "Unsure:</strong> the AI named signs, but none the checker has" in html
+    assert (
+        "Use this" not in html
+        and "No usable signs:" in html
+        and "found nothing the checker" not in html
+    )
 
 
 def test_an_answer_about_a_decided_threat_shows_outside_its_fold(page):
     page.post(page.form())
     assert _press(page)[0].status == 303
     card = _card_html(page.request("GET")[1], PHP[0])
-    assert card.index("Suggested by the AI") < card.index("<summary>Decide again")
+    assert card.index("The AI: would it leave") < card.index("<summary>Decide again")
 
 
 def test_the_page_waits_for_a_busy_store_and_passes_the_mark_on(page, monkeypatch):
@@ -418,8 +428,9 @@ def test_what_was_typed_is_kept(page):
 
 
 def test_nothing_the_checker_can_see_is_said(page):
-    page.provider.replies = [_reply({"signs": [], "why": "It is <b>browser</b> side.",
-                                     "unknowns": []})]  # fmt: skip
+    page.provider.replies = [
+        _reply({**GOOD, "signs": [], "chance": 5, "why": "It is <b>browser</b> side."})
+    ]
     _press(page)
     _, html = page.request("GET")
     assert "The AI found nothing the checker could see." in html
@@ -467,3 +478,206 @@ def test_without_a_key_there_is_no_button(page, monkeypatch):
     assert _press(page)[0].status == 503
     monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
     assert web._ai_client()().max_retries == 0
+
+
+# the verdict
+
+
+@pytest.mark.parametrize(
+    ("chance", "strengths", "verdict", "said"),
+    [
+        (100, ["general"], "yes", 100),
+        (70, ["weak", "specific"], "yes", 70),
+        (69, ["specific"], "unsure", 69),
+        (31, ["general"], "unsure", 31),
+        (30, ["general"], "no", 30),
+        (0, [], "no", 0),
+        # a yes its signs don't bear out: unsure, and no chance to misread
+        (90, ["weak"], "unsure", None),
+        (90, [], "unsure", None),
+        (90, ["weak"] * 8 + ["specific"], "unsure", None),  # the ninth isn't shown
+    ],
+)
+def test_the_verdict_follows_the_chance_and_the_signs(chance, strengths, verdict, said):
+    signs = [{**GOOD["signs"][0], "strength": s} for s in strengths]
+    got = suggest.read(json.dumps({**GOOD, "chance": chance, "signs": signs}), [])
+    assert (got["verdict"], got["chance"], got["usable"]) == (verdict, said, verdict == "yes")
+    assert (got["reason"] == GOOD["reason"]) == (said is not None)
+
+
+@pytest.mark.parametrize(
+    ("chance", "lost", "kept", "verdict"),
+    [
+        (90, "general", True, "unsure"),  # its reason may name the one left out
+        (90, "weak", True, "yes"),
+        (5, "weak", True, "no"),
+        (5, "general", False, "unsure"),  # nothing usable isn't nothing to see
+        (90, "general", False, "unsure"),
+    ],
+)
+def test_a_sign_left_out_casts_doubt(chance, lost, kept, verdict):
+    signs = [{**GOOD["signs"][0], "seen_by": "web.telepathy", "strength": lost}]
+    signs += [GOOD["signs"][0]] if kept else []
+    got = suggest.read(json.dumps({**GOOD, "chance": chance, "signs": signs}), [])
+    assert got["verdict"] == verdict and got["usable"] is False
+
+
+def _use(page, **fields):
+    fields = {"after": "1", "reason": "", "leaves": "", **fields}
+    form = dict(urllib.parse.parse_qsl(page.form(**fields), keep_blank_values=True))
+    form.pop("verdict")
+    sent = {"Origin": page.origin, "Content-Type": "application/x-www-form-urlencoded"}
+    return page.request("POST", "/use", urllib.parse.urlencode(form), sent)
+
+
+LINE = "a shell or other program started by the web server&#39;s worker"
+
+
+def test_the_card_leads_with_one_line_and_folds_the_rest(page):
+    _press(page)
+    card = _card_html(page.request("GET")[1], PHP[0])
+    panel = card[card.index('class="suggested"') :]
+    top, rest = panel.split("<details>", 1)
+    assert f"Likely yes (80% chance):</strong> {LINE}" in top
+    assert "A shell started by the web server&#39;s worker." not in top
+    assert "A shell started by the web server&#39;s worker." in rest.split("</details>")[0]
+    assert 'form="f-t-cve-2026-109618" formaction="/use#t-cve-2026-109618"' in top
+    assert card.count('id="f-t-cve-2026-109618"') == 1
+
+
+def test_use_this_fills_the_box_with_the_line_shown_and_nothing_else(page):
+    _press(page)
+    response, html = _use(page, reason="mine")
+    assert response.status == 200 and f">{LINE}</textarea>" in html and "mine</textarea>" in html
+    assert f">typed {LINE}</textarea>" in _use(page, leaves="typed")[1]
+    again = f"typed {GOOD['reason']}"
+    assert f">typed {LINE}</textarea>" in _use(page, leaves=again)[1]
+    response, html = _use(page, leaves="x" * 490)
+    assert response.status == 400 and "x" * 490 + "</textarea>" in html and "shorten" in html
+    assert len(page.provider.sent) == 1 and _history(page) == []
+
+
+def _history(page):
+    s = Store(page.site.store_path, read_only=True)
+    try:
+        return decisions.history(s)
+    finally:
+        s.close()
+
+
+def test_use_this_never_uses_an_answer_the_page_didnt_show(page):
+    _press(page)
+    page.provider.replies = [_reply({**GOOD, "reason": "something newer"})]
+    _press(page, after="1")
+    response, html = _use(page, after="1", leaves="typed")
+    assert response.status == 409 and "A newer answer came" in html and "typed</textarea>" in html
+    assert "something newer</textarea>" in _use(page, after="2")[1]
+    page.provider.status = 529  # a failed try since: the answer still shown is used
+    _press(page, after="2")
+    assert "something newer</textarea>" in _use(page, after="3")[1]
+
+
+def test_use_this_with_nothing_to_use_or_a_changed_threat_keeps_what_was_typed(page):
+    response, html = _use(page, leaves="typed")
+    assert response.status == 409 and "no line to use" in html and "typed</textarea>" in html
+    response, html = _use(page, families="ruby", signs="", leaves="typed")
+    assert response.status == 409 and "threat changed" in html and "typed</textarea>" in html
+    response, html = _use(page, cves="CVE-2026-1111", signs="", leaves="typed")
+    assert response.status == 409 and "what it would leave: typed" in html
+    assert _use(page, after="x")[0].status == 400
+    assert _use(page, token="x")[0].status == 403  # noqa: S106 - a wrong one
+
+
+def test_an_answer_from_before_verdicts_still_shows(page):
+    _press(page)
+    s = Store(page.site.store_path)
+    new = ("verdict", "chance", "reason", "usable")
+    old = {k: v for k, v in suggest.last(s, list(PHP)).shown.items() if k not in new}
+    s.db.execute("UPDATE ai_suggestion SET shown = ?", (json.dumps(old),))
+    s.close()
+    page.post(page.form(after="1"))
+    response, html = page.request("GET")
+    assert response.status == 200 and "one. Suggest again brings one." in html
+    assert "A shell started by" in html and "Use this" not in html
+    assert "Where the AI said" not in html
+    page.site.ai = None
+    assert "Suggest again brings one" not in page.request("GET")[1]
+
+
+# what the AI said, against what was decided
+
+
+def test_a_decision_keeps_the_answer_its_card_showed(page):
+    page.post(page.form(verdict="reject", reason="before asking", after="0"))
+    _press(page)  # the first answer
+    page.post(page.form(verdict="reject", reason="a tab from before the answer", after="0"))
+    page.post(page.form(after="1"))
+    page.provider.replies = [_reply({**GOOD, "chance": 5})]
+    _press(page, after="1")
+    page.post(page.form(verdict="reject", reason="now no", after="2"))
+    page.provider.status = 529
+    _press(page, after="2")
+    page.post(page.form(verdict="reject", reason="after a failed try", after="3"))
+    s = Store(page.site.store_path, read_only=True)
+    chances = [(suggest.seen(s, d) or {}).get("chance") for d in decisions.history(s)]
+    s.close()
+    assert chances == [5, 5, 80, None, None]
+    assert [d.ai_seen for d in _history(page)] == [3, 2, 1, 0, 0]
+    _, html = page.request("GET")
+    history = html[html.index('id="history"') :]
+    assert "you rejected 1 of 1; where it said yes, you approved 0 of 0." in history
+    assert "Likely yes (80% chance)" in history and "Likely no (5% chance)" in history
+
+
+def test_another_threats_answer_isnt_this_ones(seeded):
+    _ask(seeded, Provider(_reply()))
+    other = decisions.Decision(
+        1, "t", (PHP[0],), "judge", ("php",), "reject", "x", "jch", ai_seen=9
+    )
+    assert suggest.seen(seeded, other) is None
+
+
+def test_yeses_and_noes_are_counted_apart_each_threat_once():
+    def one(n, cve, verdict):
+        return decisions.Decision(n, "t", (cve,), "judge", (), verdict, "", "jch")
+
+    newest_first = [
+        one(6, "a", "reject"), one(5, "b", "approve"), one(4, "c", "reject"),
+        one(3, "d", "reject"), one(2, "a", "approve"), one(1, "e", "approve"),
+    ]  # fmt: skip
+    said = {n: {"verdict": v} for n, v in
+            {6: "yes", 5: "yes", 4: "no", 3: "unsure", 2: "yes"}.items()}  # fmt: skip
+    said[1] = None
+    assert suggest.record(newest_first, said) == {"yes": (1, 2), "no": (1, 1)}
+
+
+def test_a_threat_a_cve_joined_counts_once():
+    def one(n, cves, verdict):
+        return decisions.Decision(n, "t", cves, "judge", (), verdict, "", "jch")
+
+    said = {n: {"verdict": "yes"} for n in (1, 2, 3)}
+    joined = [one(2, ("a", "b"), "reject"), one(1, ("a",), "approve")]
+    assert suggest.record(joined, said)["yes"] == (0, 1)
+    split = [one(3, ("b",), "approve"), one(2, ("a",), "approve"), one(1, ("a", "b"), "reject")]
+    assert suggest.record(split, said)["yes"] == (2, 2)
+
+
+def test_use_this_isnt_offered_when_a_sign_was_cut():
+    got = suggest.read(json.dumps({**GOOD, "signs": [GOOD["signs"][0]] * 9}), [])
+    assert got["verdict"] == "yes" and got["over"] == 1 and got["usable"] is False
+
+
+def test_schema_10_moves_up_and_keeps_its_decisions(tmp_path):
+    path = tmp_path / "drafter.sqlite3"
+    db = sqlite3.connect(path)
+    db.executescript(_SCHEMA + "".join(_STEPS[n] for n in range(2, 11)) + "PRAGMA user_version=10;")
+    db.execute(
+        "INSERT INTO decision (decided_at, cves, kind, families, verdict, reason, decided_by)"
+        " VALUES ('t', '[\"CVE-2026-1111\"]', 'judge', '[]', 'reject', 'x', 'jch')"
+    )
+    db.commit()
+    db.close()
+    s = Store(path)
+    [d] = decisions.history(s)
+    assert d.ai_seen is None and suggest.seen(s, d) is None
+    s.close()
