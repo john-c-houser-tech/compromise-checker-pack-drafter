@@ -143,7 +143,8 @@ window, 30 days by default).
 
 "What would it leave on a server?" is the hardest question on the card, and it comes
 before any draft. **Suggest signs**, on the form, asks the AI that one question and
-shows the answer above the box: the signs, or "Nothing the checker can see", and why.
+shows the answer above the form: the signs, or that it found nothing the checker
+could see, and why. A failed later try never hides an answer already there.
 The box stays the person's to fill, and a suggestion never approves or rejects.
 
 - **What is sent:** the vendors' own records for the card's CVEs and the pages they
@@ -152,12 +153,13 @@ The box stays the person's to fill, and a suggestion never approves or rejects.
   section that would show it; one naming anything the checker doesn't have is left
   out and counted. It says whether the sign points to this threat, could come from any
   break-in that ran code, or shows on healthy servers too. A quote is looked up in the
-  sources sent: found, it is shown with its source; otherwise the sign reads as the
-  AI's inference.
+  sources sent: found, it is shown with its source, for the person to judge whether it
+  supports the sign; otherwise the sign reads as the AI's inference.
 - **Cost:** one request, no second try, to the drafts' model, at most $0.30 at its
   worst. It counts in the same $10 plan cap and stops at the same $5 mark as drafts
   ([draft.md](draft.md), Spending); `drafter web --past-tell-mark` goes on past the
-  mark, once John has said so. `drafter spend` lists each one.
+  mark, once John has said so. `drafter spend` lists each one. Linked pages are left
+  out to fit the $0.30; if the vendors' records alone don't fit, nothing is sent.
 - **A second press while one is running** (a double click, another tab) waits for the
   first and shows its answer, rather than paying twice.
 - **Kept:** every request, its sources and its answer (`ai_suggestion`, schema 10). A
@@ -169,6 +171,8 @@ never holds it). Without one the card says the button is off:
     umask 077; mkdir -p ~/.config/pack-drafter
     echo "ANTHROPIC_API_KEY=$(op read 'op://Personal/Anthropic API Key/notesPlain')" \
       > ~/.config/pack-drafter/web.env
+    cp contrib/systemd/pack-drafter-web.service ~/.config/systemd/user/
+    systemctl --user daemon-reload
     systemctl --user restart pack-drafter-web
 
 ## Sources you add (B.2, D9)
@@ -212,7 +216,7 @@ only to a threat's current approve.
 
 It is for one person on one laptop (plan D7): it listens on 127.0.0.1 only and has
 no login. Any site open in the same browser could still send a form to it, so a
-decision is taken only when:
+decision, an added source or a request for signs is taken only when:
 
 - the `Origin` is the page's own (`--origin`, or 127.0.0.1 and localhost on its
   port), and `Sec-Fetch-Site`, when the browser sends it, says same-origin. (The
@@ -221,12 +225,12 @@ decision is taken only when:
   since sandboxed frames on any site send it too);
 - the form carries the token of this run of the server (restarting it means
   loading the page again);
-- it is an ordinary form post of at most 8 KB; and
+- it is an ordinary form post of at most 16 KB; and
 - the `Host` is one the page answers to, which also stops a hostile name being
   pointed at 127.0.0.1 to read the page.
 
 One slow client can't hold up the page (a thread per request).
-Everything shown comes from the feeds and is escaped. The page runs no scripts,
+Everything shown, the feeds' words and the AI's, is escaped. The page runs no scripts,
 and its Content-Security-Policy allows none; it can't be framed.
 
 ## Running it

@@ -224,8 +224,8 @@ first new threat for real, through review, proof and John's signature.
   second try, the drafter's high estimate let only about 40,000 characters of them in. Measured first on one
   brotli draft from the same input: Opus 5.5 $0.093, Sonnet 5.5 $0.044; Opus the more
   accurate (Sonnet gave NVD's score to CISA and cited another CVE's page).
-  **Suggest signs (John, 2026-12-23):** a button on an undecided card asks the AI what
-  an attack would leave on a server, before the approve; the person still writes the
+  **Suggest signs (John, 2026-12-23):** a button on the decide form asks the AI what
+  an attack would leave on a server, before the decision; the person still writes the
   answer and decides. It counts in the same $10 and $5. Its own cap, $0.30 a
   suggestion, is proposed in the pull request that adds it.
 - **D7. Where does it run? DECIDED (John, 2026-11-07), for now:** on the laptop,

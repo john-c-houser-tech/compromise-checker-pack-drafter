@@ -11,7 +11,7 @@ import urllib.parse
 import httpx2
 import pytest
 
-from drafter import decisions, draft, suggest, web
+from drafter import cli, decisions, draft, suggest, web
 from drafter.feeds import Context
 from drafter.store import _SCHEMA, _STEPS, Store
 from tests.conftest import NOW, FakeFetcher
@@ -86,10 +86,75 @@ def test_what_the_checker_doesnt_have_and_made_up_quotes_are_not_shown(seeded):
         ],
     }
     shown = _ask(seeded, Provider(_reply(answer))).shown
-    assert shown["dropped"] == 1 and len(shown["signs"]) == 3
+    assert shown["dropped"] == 1 and shown["over"] == 0 and len(shown["signs"]) == 3
     assert [s["quote"] for s in shown["signs"]] == ["", "", ""]
     assert "\u202e" not in json.dumps(shown, ensure_ascii=False)
     assert "\x1b" not in shown["signs"][2]["sign"]
+
+
+def test_a_near_miss_id_is_read_and_cut_signs_are_counted(seeded):
+    base = GOOD["signs"][0]
+    check, (_, variants) = next((k, v) for k, v in suggest.vocabulary.CHECKS.items() if v[1])
+    names = [f"{check}.{variants[0]}", f"{check} ({variants[0]})", f"`{check}`", check]
+    answer = {**GOOD, "signs": [{**base, "seen_by": n} for n in names * 3]}
+    shown = _ask(seeded, Provider(_reply(answer))).shown
+    assert {s["seen_by"] for s in shown["signs"]} == {check}
+    assert len(shown["signs"]) == 8 and shown["over"] == 4 and shown["dropped"] == 0
+
+
+def test_the_worst_case_is_on_record_while_the_request_is_out(seeded):
+    seen = []
+
+    def look(body):
+        other = Store(seeded.path, read_only=True)
+        seen.append((draft.spent(other), suggest.last(other, [CVE])))
+        other.close()
+        return message(body, GOOD)
+
+    _ask(seeded, Provider(look))
+    [(spent, finished)] = seen
+    assert 0.12 < spent <= suggest.CAP and finished is None
+
+
+def test_the_caps_are_read_inside_the_transaction_that_records(seeded, monkeypatch):
+    real, inside = draft.allow_total, []
+
+    def spy(store, *args):
+        inside.append(store.db.in_transaction)
+        return real(store, *args)
+
+    monkeypatch.setattr(draft, "allow_total", spy)
+    _ask(seeded, Provider(_reply()))
+    assert inside == [True]
+
+
+def test_an_answer_the_store_couldnt_keep_is_said(seeded, monkeypatch):
+    monkeypatch.setattr(draft, "_settle", lambda *a, **kw: False)
+    with pytest.raises(draft.DraftError, match="too busy to keep it"):
+        _ask(seeded, Provider(_reply()))
+
+
+def test_linked_pages_are_sent_and_fitted(seeded, monkeypatch):
+    pages = [draft.Source(f"L{i}", f"page{i} " * 2500, i, "s", "u", linked=True) for i in range(6)]
+    monkeypatch.setattr(draft, "linked_sources", lambda got: pages)
+    p = Provider(_reply())
+    _ask(seeded, p)
+    text = p.sent[0][1]["messages"][0]["content"]
+    assert "page0 " in text and "page5 " not in text
+    [sent] = seeded.db.execute("SELECT sources FROM ai_suggestion").fetchone()
+    assert "L0" in sent and "L5" not in sent
+
+
+def test_a_200_that_isnt_the_apis_is_settled_and_said(seeded):
+    def page(request):
+        return httpx2.Response(200, headers={"content-type": "text/html"}, text="<p>hi</p>")
+
+    p = Provider()
+    p.handler = page
+    with pytest.raises(draft.DraftError, match="isn't a message"):
+        _ask(seeded, p)
+    assert suggest.last(seeded, [CVE]).stop_reason == "failed: TypeError"
+    assert draft.spent(seeded) > 0.12
 
 
 @pytest.mark.parametrize(
@@ -206,7 +271,9 @@ def test_the_button_asks_once_and_the_card_shows_it(page):
     _, html = page.request("GET")
     card = _card_html(html, PHP[0])
     assert "A shell started by the web server&#39;s worker." in card
-    assert "The AI's inference: no source says it." in card and "Suggest again" in card
+    assert (
+        "The AI's inference: no matching quote in the sources." in card and "Suggest again" in card
+    )
     assert 'name="after" value="1"' in card and "Undecided" in card
     # the box stays the person's to fill
     assert 'name="leaves" rows="2" maxlength="500"></textarea>' in card
@@ -215,12 +282,28 @@ def test_the_button_asks_once_and_the_card_shows_it(page):
     assert _press(page, after="1")[0].status == 303 and len(page.provider.sent) == 2
 
 
+class Watched:
+    """The page's lock, saying when a second press has come to wait on it."""
+
+    def __init__(self):
+        self.lock, self.waiting = threading.Lock(), threading.Event()
+
+    def __enter__(self):
+        if not self.lock.acquire(blocking=False):
+            self.waiting.set()
+            self.lock.acquire()
+
+    def __exit__(self, *exc):
+        self.lock.release()
+
+
 def test_two_presses_at_once_pay_once(page):
-    gate, inside = threading.Event(), threading.Event()
+    page.site.asking = watched = Watched()
+    inside, second = threading.Event(), []
 
     def slow(body):
         inside.set()
-        assert gate.wait(4)
+        second.append(watched.waiting.wait(4))
         return message(body, GOOD)
 
     page.provider.replies = [slow]
@@ -229,10 +312,61 @@ def test_two_presses_at_once_pay_once(page):
     presses[0].start()
     assert inside.wait(4)
     presses[1].start()
-    gate.set()
     for t in presses:
-        t.join(5)
+        t.join(8)
+    assert second == [True]  # it was waiting while the first was out
     assert got == [303, 303] and len(page.provider.sent) == 1
+
+
+def test_a_failed_second_try_leaves_the_first_answer_up(page):
+    _press(page)
+    page.provider.status = 529
+    assert _press(page, after="1")[0].status == 502
+    card = _card_html(page.request("GET")[1], PHP[0])
+    assert "A shell started by" in card and "brought no usable answer (HTTP 529)" in card
+    assert 'name="after" value="2"' in card
+
+
+def test_signs_that_couldnt_be_used_dont_read_as_nothing_to_see(page):
+    signs = [{**GOOD["signs"][0], "seen_by": "web.telepathy"}]
+    page.provider.replies = [_reply({**GOOD, "signs": signs})]
+    _press(page)
+    _, html = page.request("GET")
+    assert "No usable signs:" in html and "found nothing the checker" not in html
+
+
+def test_an_answer_about_a_decided_threat_shows_outside_its_fold(page):
+    page.post(page.form())
+    assert _press(page)[0].status == 303
+    card = _card_html(page.request("GET")[1], PHP[0])
+    assert card.index("Suggested by the AI") < card.index("<summary>Decide again")
+
+
+def test_the_page_waits_for_a_busy_store_and_passes_the_mark_on(page, monkeypatch):
+    seen = {}
+
+    def ask(store, *args, past_tell, **kw):
+        seen.update(wait=store.db.execute("PRAGMA busy_timeout").fetchone()[0], past=past_tell)
+        raise draft.DraftError("stop")
+
+    monkeypatch.setattr(suggest, "ask", ask)
+    page.site.past_tell = True
+    _press(page)
+    assert seen == {"wait": 120000, "past": True}
+
+
+def test_the_command_line_passes_the_mark_on(tmp_path, monkeypatch):
+    got = []
+
+    def make(site):
+        got.append(site.past_tell)
+        raise OSError("not started")
+
+    monkeypatch.setattr(web, "make_server", make)
+    monkeypatch.setenv("DRAFTER_HOME", str(tmp_path))
+    cli.main(["web"])
+    cli.main(["web", "--past-tell-mark"])
+    assert got == [False, True]
 
 
 def test_what_was_typed_is_kept(page):
@@ -248,7 +382,7 @@ def test_nothing_the_checker_can_see_is_said(page):
                                      "unknowns": []})]  # fmt: skip
     _press(page)
     _, html = page.request("GET")
-    assert "Nothing the checker can see." in html
+    assert "The AI found nothing the checker could see." in html
     assert "It is &lt;b&gt;browser&lt;/b&gt; side." in html
 
 
@@ -263,6 +397,17 @@ def test_a_threat_that_changed_is_not_asked_about(page):
     response, html = _press(page, families="ruby", signs="")
     assert response.status == 409 and "nothing was asked" in html
     assert page.provider.sent == []
+
+
+def test_a_threat_that_has_gone_gives_back_what_was_typed(page):
+    response, html = _press(page, cves="CVE-2026-1111", signs="", leaves="my signs", reason="why")
+    assert response.status == 409 and "here is your reason: why" in html and "my signs" in html
+
+
+def test_a_threat_that_lost_its_first_cve_says_so_at_the_top(page):
+    # The button's address names a card that isn't there: the browser stays at the top.
+    _, html = _press(page, cves=f"CVE-2025-1111,{PHP[0]}", signs="")
+    assert html.count("nothing was asked") == 2
 
 
 def test_the_forms_guards_hold_here_too(page):

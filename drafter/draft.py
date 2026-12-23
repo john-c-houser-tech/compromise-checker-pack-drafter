@@ -996,7 +996,11 @@ def send(client: Any, worst: float, settle: Callable[..., bool], **request: Any)
     import httpx2
 
     try:
-        return client.messages.create(**request)
+        response = client.messages.create(**request)
+        if not isinstance(response, anthropic.types.Message):
+            # An HTTP 200 that isn't the API's JSON (a proxy's page) comes back as text.
+            raise TypeError("the answer isn't a message")
+        return response
     except anthropic.APIStatusError as exc:
         # The API refused the request itself: nothing was generated.
         settle(cost=0.0, stop_reason=f"HTTP {exc.status_code}", request_id=exc.request_id)

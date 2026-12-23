@@ -80,7 +80,8 @@ Rules:
   - sign: one sentence a server administrator understands, saying what would be there.
   - seen_by: exactly one id from the lists below that would show it: a built-in check,
     an event type or a snapshot section. If nothing listed would show it, it isn't a
-    sign: leave it out, and say so in why.
+    sign: leave it out, and say so in why. Give the id alone (web.worker_child), with
+    no variant, field or other word after it.
   - strength: "specific" if it points to this threat (a log line or file this attack in
     particular leaves); "general" if any break-in that ran code would leave it (a
     shell started by a web server); "weak" if healthy servers show it too (a crash, a
@@ -132,6 +133,16 @@ def _flat(text: str) -> str:
     return " ".join(html.unescape(text).split()).casefold()
 
 
+def _id(name: str) -> str:
+    """The id in a seen_by: "files.web (new_script)" and "files.web.new_script" both
+    name files.web, one of whose variants is new_script."""
+    name = (name.split() or [""])[0].strip("`,:;")
+    check, _, variant = name.rpartition(".")
+    if known(name) is None and variant in vocabulary.CHECKS.get(check, ("", ()))[1]:
+        return check
+    return name
+
+
 def known(name: str) -> str | None:
     """What a seen_by names, in words, or None if the checker has no such thing."""
     if name in vocabulary.CHECKS:
@@ -155,7 +166,7 @@ def read(text: str, found: list[Source]) -> dict | None:
         said = [(s.name, _flat(s.said)) for s in found]
         shown, dropped = [], 0
         for item in signs:
-            name = str(item["seen_by"]).strip()
+            name = _id(str(item["seen_by"]))
             what, sign = known(name), _line(item["sign"], 400)
             if what is None or item["strength"] not in STRENGTHS or not sign:
                 dropped += 1
@@ -177,6 +188,7 @@ def read(text: str, found: list[Source]) -> dict | None:
         return {
             "signs": shown[:MAX_SIGNS],
             "dropped": dropped,
+            "over": max(0, len(shown) - MAX_SIGNS),
             "why": why,
             "unknowns": [_line(u, 300) for u in unknowns[:4] if str(u).strip()],
         }
@@ -201,13 +213,16 @@ def _key(cves: list[str]) -> str:
     return json.dumps(sorted(set(cves)))
 
 
-def last(store: Store, cves: list[str]) -> Suggestion | None:
-    """The latest finished request about exactly these CVEs. One still out, or cut off
-    by a restart, isn't finished: it only counts in the spending."""
+def last(store: Store, cves: list[str], *, usable: bool = False) -> Suggestion | None:
+    """The latest finished request about exactly these CVEs, or (`usable`) the latest
+    that brought an answer to show: a later failure doesn't hide one already paid for.
+    One still out, or cut off by a restart, isn't finished: it only counts in the
+    spending."""
     row = store.db.execute(
         "SELECT id, sent_at, model, cost, stop_reason, shown FROM ai_suggestion"
-        " WHERE cves = ? AND settled = 1 ORDER BY id DESC LIMIT 1",
-        (_key(cves),),
+        " WHERE cves = ? AND settled = 1 AND (shown IS NOT NULL OR NOT ?)"
+        " ORDER BY id DESC LIMIT 1",
+        (_key(cves), usable),
     ).fetchone()
     if row is None:
         return None

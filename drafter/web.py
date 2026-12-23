@@ -6,15 +6,16 @@ One person on one laptop (plan D7): it listens on 127.0.0.1 only, behind Caddy a
 https://packs.localhost:8443, and has no login. Any site open in the same browser
 can still send a form to it, so a decision is taken only with this page's own
 origin, a token from this run of the server, and a Host it expects (which also
-stops a hostile name being pointed at 127.0.0.1). Everything shown comes from the
-feeds and is escaped; the page runs no scripts, and its policy allows none.
+stops a hostile name being pointed at 127.0.0.1). Everything shown, the feeds' words
+and the AI's, is escaped; the page runs no scripts, and its policy allows none.
 
-B.2: an approved card's "add a source" form is the one thing that makes the page
-reach the network: once, for the address given, by drafter/added.py's rules.
-"Read the linked pages" beside it fetches those by B.1's rules.
+The page reaches the network only when a button says so. B.2: an approved card's "add
+a source" form fetches the address given, once, by drafter/added.py's rules, and "Read
+the linked pages" beside it fetches those by B.1's.
 
 "Suggest signs" (2026-12-23) is the one thing that sends anything to the AI or spends
-money: once a press, by drafter/suggest.py's rules, and only with an API key set.
+money: once a press, by drafter/suggest.py's rules (it reads the linked pages too, by
+B.1's), and only with an API key set.
 """
 
 from __future__ import annotations
@@ -105,7 +106,7 @@ def _ai_client() -> Callable | None:
     def client():
         import anthropic  # only a suggestion needs it
 
-        return anthropic.Anthropic(max_retries=0, timeout=120)
+        return anthropic.Anthropic(max_retries=0, timeout=300)
 
     return client
 
@@ -258,7 +259,8 @@ def view(site: Site, store: Store) -> dict:
                 _sources(store, st.decision, now) if st.word == "approve" and st.decision else None
             )
             if card["decidable"]:
-                card["suggestion"] = suggest.last(store, card["cves"])
+                card["asked"] = suggest.last(store, card["cves"])
+                card["suggestion"] = suggest.last(store, card["cves"], usable=True)
             built.append(card)
             if card["decidable"]:
                 shown.append(group)
@@ -598,13 +600,7 @@ class Handler(BaseHTTPRequestHandler):
                         + (
                             "what you wrote is kept in its boxes."
                             if kept["anchor"]
-                            else "it has no form now, so here is your reason: "
-                            + _quoted(fields["reason"])
-                            + (
-                                "; and what it would leave: " + _quoted(fields["leaves"])
-                                if fields["leaves"].strip()
-                                else ""
-                            )
+                            else _typed(fields)
                         ),
                         kept=kept,
                     ),
@@ -749,6 +745,8 @@ def _suggest_post(handler: Handler, fields: dict[str, str]) -> None:
             if threat is None:
                 status = HTTPStatus.CONFLICT
                 trouble = "That threat changed since the page loaded; nothing was asked."
+                if not kept["anchor"]:
+                    trouble += " Now " + _typed(fields)
             else:
                 newest = suggest.last(store, cves)
                 # Newer than the page showed (a double click, another tab): show that
@@ -767,10 +765,12 @@ def _suggest_post(handler: Handler, fields: dict[str, str]) -> None:
             handler.send_header("Content-Length", "0")
             handler.end_headers()
             return
-        # Said on the card, where the button's address lands; at the top if it has gone.
+        # Said on the card, where the button's address lands; at the top too if that
+        # card has gone, since the browser then stays there.
         if kept["anchor"]:
             kept["note"] = trouble or ""
-            trouble = None
+            if kept["anchor"] == "t-" + min(cves).lower():
+                trouble = None
         handler._html(status, page(site, view(site, store), error=trouble, kept=kept))
     except sqlite3.Error as exc:
         handler._text(HTTPStatus.SERVICE_UNAVAILABLE, f"the store is busy; try again: {exc}")
@@ -779,6 +779,14 @@ def _suggest_post(handler: Handler, fields: dict[str, str]) -> None:
 
 
 _ANCHOR = re.compile(r"t-cve-[0-9]{4}-[0-9]{4,9}")
+
+
+def _typed(fields: dict[str, str]) -> str:
+    """What was typed for a threat that has no form any more, given back in words."""
+    text = "it has no form now, so here is your reason: " + _quoted(fields["reason"])
+    if fields["leaves"].strip():
+        text += "; and what it would leave: " + _quoted(fields["leaves"])
+    return text
 
 
 def _quoted(reason: str) -> str:
