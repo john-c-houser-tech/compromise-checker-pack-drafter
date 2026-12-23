@@ -401,29 +401,35 @@ LIMITS: dict[tuple[str, ...], str] = {
         " such as .%2e/ or ..%2f), PHP code, JNDI lookups (Log4Shell), Shellshock and a NUL"
         " byte. In query values and referrers, those in any encoding, and PHP stream"
         " wrappers, UNION SELECT, SLEEP(), $(, and sh, bash, curl, wget, nc, python, perl,"
-        " id or whoami after a separator. Other commands, %3F, a line break, request"
-        " smuggling and serialized objects go unnoticed. It counts for something only if a"
+        " id or whoami after a separator. In the user agent, PHP code, JNDI, Shellshock and a"
+        " NUL byte: such a request is kept, but only Shellshock that a CGI program (.cgi, or"
+        " under /cgi-bin/) answered counts for something. Other commands, %3F, a line break, request"
+        " smuggling and serialized objects go unnoticed. In a path or a query it"
+        " counts for something only if a"
         " script's address (.php, .jsp, .cgi) answered successfully, or the server failed"
         " (5xx); an attack on any other address, as most Java, Python and Node applications"
         " have, is only noted."
     ),
     ("web.errors",): (
         "20 or more from one network within five minutes: 5xx answers in the access logs"
-        " above, with their limits, or nginx's failures to reach a backend in its error log."
-        " Not an application's own errors."
+        " above, with their limits, or nginx's error-log lines about a backend (one it couldn't"
+        " reach, or that crashed or closed the connection). Errors an application writes only"
+        " to its own log don't count."
     ),
     ("web.error",): (
         "nginx's, Apache's and PHP-FPM's error logs, read without the owner having to share"
-        " anything. They hold what PHP applications write there and nginx's failures to"
-        " reach a backend, but not a Java or other application server's own log."
+        " anything. They hold what PHP applications write there and nginx's errors about"
+        " a backend (unreachable, crashed, or closing the connection), but not a Java or other application server's own log."
     ),
     ("files.web", "web_files"): (
         "only scripts and programs inside web roots: the folders the owner named, or else"
         " /var/www, /srv/www, /srv/http and /usr/share/nginx/html. Tomcat's webapps and"
         " other application folders aren't among them unless the owner named them. There, a"
         " script in an upload, media, image, cache or tmp folder, one with a double extension"
-        " (shell.php.jpg) and a compiled program show at once; a script anywhere else shows"
-        " only if it is new or changed since an earlier reading of the same server."
+        " (shell.php.jpg) and a compiled program show at once; files.web shows a script"
+        " anywhere else only if it is new or changed since an earlier reading of the same"
+        " server. web_files lists every script there each time, so a pack can look for one"
+        " whose name or path the sources give."
     ),
     ("web.new_script_hit",): (
         "only for a script in one of those web roots, new since an earlier reading."
@@ -436,8 +442,9 @@ LIMITS: dict[tuple[str, ...], str] = {
     ("process.executable",): ("any account's, whatever started it, but only while it runs."),
     ("files.scratch",): (
         "any account's files, but only those still there, and only compiled programs and"
-        " scripts that begin with #!. A .jar, a .class, an archive or a PHP file without #!"
-        " isn't seen."
+        " scripts that begin with #!. It doesn't report a .jar, a .class, an archive or a PHP"
+        " file without #!, but unusual_files lists every file still in /tmp, /var/tmp and"
+        " /dev/shm by name, so a pack can look for one whose name the sources give."
     ),
     ("net.peer", "net.metadata", "peers"): (
         "only connections open at the moment the server is read, so a short one is almost"

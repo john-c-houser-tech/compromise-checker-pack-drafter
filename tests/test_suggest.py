@@ -690,6 +690,7 @@ def test_schema_10_moves_up_and_keeps_its_decisions(tmp_path):
 
 def test_the_limits_are_sent_and_name_what_the_checker_has(seeded):
     assert all(suggest.known(i) is not None for ids in vocabulary.LIMITS for i in ids)
+    assert all(text in suggest.SYSTEM for text in vocabulary.LIMITS.values())
     limits = suggest.SYSTEM.split("The limits: where these stop seeing.")[1]
     said = {i: "" for i in ("web.worker_child", "web.exploit", "files.web", "web.request")}
     for line in limits.splitlines()[2:]:
@@ -703,6 +704,9 @@ def test_the_limits_are_sent_and_name_what_the_checker_has(seeded):
     assert "%3F, a line break, request smuggling" in said["web.exploit"]
     assert "Tomcat's webapps and other application folders aren't among" in said["files.web"]
     assert "a script in an upload" in said["files.web"] and "show at once" in said["files.web"]
+    assert "web_files lists every script there each time" in said["files.web"]
+    assert "unusual_files lists every file still in /tmp" in said["files.scratch"]
+    assert "In the user agent, PHP code, JNDI, Shellshock" in said["web.exploit"]
     assert "only if the owner chose to share them" in said["web.request"]
     # the reasoning is written before the verdict, in the order the schema gives
     order = list(suggest.SCHEMA["properties"])
@@ -721,6 +725,7 @@ FACTS = {
         "if uid not in webs:",
         'diff = context.changes("web_files") or {}',
         "answered = status >= 500 or (200 <= status < 300 and script)",
+        '"upstream" in (f.get("message") or "")',
         "ERROR_BURST = 20\nERROR_WINDOW = timedelta(minutes=5)",
     ),
     "checker/events.py": (
@@ -728,6 +733,7 @@ FACTS = {
         "            or WEB_SCRIPT_PATH.search(target)\n"
         "            or (status < 300 and WEB_SENSITIVE_PATH.search(path))\n        )\n"
         "        if not keep:",
+        'elif name != "traversal" and pattern.search(agent):',
         '["jndi", "nul", "php_code", "php_wrapper", "shell", "shellshock", "sql", "traversal"]',
     ),
     "checker/collector/collector.py": (
@@ -736,6 +742,8 @@ FACTS = {
         ' "/var/log/php-fpm")',
         'if kind == "access" and not access:',
         'choice = run.settings.get("exec_records") or "web"',
+        "(?:sh|bash|curl|wget|nc|python3?|perl|id|whoami)",
+        "note(walk_place(run, module, top, MAX_SCRATCH_ENTRIES, _everything, _runnable))",
         r'(rb"\bunion\b[\s+/*]+(?:all[\s+/*]+)?select\b|\bsleep\s*\(\s*\d")'[1:-1],
     ),
     "checker/checks/files.py": (
