@@ -215,6 +215,8 @@ from the same input (about 8,500 tokens in, 3,000 out); Opus was the more accura
 - **At most $10 for the plan**, and the drafter stops before a request that could
   take the total past **$5** and says so: John asked to be told then.
   `--past-tell-mark` goes on, once he has said so.
+- **The page's Suggest signs** ([web.md](web.md)) spends from the same $10 and stops
+  at the same $5 mark, at most $0.30 a suggestion.
 
 A request is sent only if its worst case fits both caps: input estimated at two
 characters a token (high, on purpose), plus, for a second try, every token the first

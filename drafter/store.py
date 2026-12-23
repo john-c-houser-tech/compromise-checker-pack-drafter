@@ -17,7 +17,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 _SCHEMA = """
 CREATE TABLE fetches (
@@ -303,6 +303,32 @@ END
 BEGIN
     SELECT RAISE(ABORT, 'an approve needs a sign of an attack and what it leaves on a server');
 END;
+""",
+    10: """
+-- "Suggest signs" (John, 2026-12-23): each time the AI was asked, before a decision,
+-- what an attack would leave on a server. Its own table, since ai_request belongs to
+-- an approve and these come before one; the caps sum both. Recorded and settled the
+-- same way, and never removed.
+CREATE TABLE ai_suggestion (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sent_at TEXT NOT NULL,
+    cves TEXT NOT NULL,           -- JSON list, sorted: the threat as the card showed it
+    asked_by TEXT NOT NULL,
+    model TEXT NOT NULL,
+    sources TEXT NOT NULL,        -- JSON list: each source's name, fetch id and sha256
+    settled INTEGER NOT NULL DEFAULT 0,
+    request_id TEXT,
+    stop_reason TEXT,             -- the model's, or what went wrong
+    input_tokens INTEGER,
+    output_tokens INTEGER,
+    cache_write_tokens INTEGER,
+    cache_read_tokens INTEGER,
+    cost REAL NOT NULL,           -- dollars: the worst case until settled
+    answer TEXT,                  -- the answer as it came, untrusted
+    shown TEXT                    -- JSON: what the page shows of it, checked; NULL if unusable
+);
+CREATE TRIGGER ai_suggestion_kept BEFORE DELETE ON ai_suggestion
+BEGIN SELECT RAISE(ABORT, 'the record of AI spending is kept'); END;
 """,
 }
 

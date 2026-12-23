@@ -26,6 +26,7 @@ import html
 import json
 import re
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -563,10 +564,14 @@ def _name(text: str) -> str:
     return _data(text).replace('"', "&quot;")
 
 
-def user_message(cves: list[str], found: list[Source]) -> str:
-    blocks = "\n\n".join(
+def source_blocks(found: list[Source]) -> str:
+    return "\n\n".join(
         f'<source name="{_name(s.name)}">\n{_data(_cut(s.text))}\n</source>' for s in found
     )
+
+
+def user_message(cves: list[str], found: list[Source]) -> str:
+    blocks = source_blocks(found)
     return f"Draft the pack parts for {', '.join(cves)}. The sources, as fetched:\n\n{blocks}"
 
 
@@ -863,18 +868,21 @@ def _vocabulary_problems(detections: list) -> list[str]:
 # spending
 
 
-def estimate(system: str, messages: list[dict], earlier_output: int = 0) -> int:
+def estimate(
+    system: str, messages: list[dict], earlier_output: int = 0, schema: dict | None = None
+) -> int:
     """Input tokens, high on purpose. `earlier_output`: the tokens an earlier answer in
     the conversation used, sent back with its thinking, which is billed in full
     though its text comes back empty."""
-    chars = len(system) + len(json.dumps(messages, ensure_ascii=False)) + len(json.dumps(SCHEMA))
+    chars = len(system) + len(json.dumps(messages, ensure_ascii=False))
+    chars += len(json.dumps(schema or SCHEMA))
     return chars // CHARS_PER_TOKEN + 1 + earlier_output
 
 
-def worst_cost(input_tokens: int) -> float:
+def worst_cost(input_tokens: int, max_tokens: int | None = None) -> float:
     p_in, p_out, p_write, _ = PRICES[MODEL]
     # All of it written to the cache is the dearest way the input can be billed.
-    return (input_tokens * max(p_in, p_write) + MAX_TOKENS * p_out) / 1e6
+    return (input_tokens * max(p_in, p_write) + (max_tokens or MAX_TOKENS) * p_out) / 1e6
 
 
 def cost(usage: Any) -> float:
@@ -888,17 +896,17 @@ def cost(usage: Any) -> float:
 
 
 def spent(store: Store) -> float:
-    return store.db.execute("SELECT COALESCE(SUM(cost), 0) FROM ai_request").fetchone()[0]
+    """Everything spent, drafts and suggestions (drafter/suggest.py) alike: one plan, one cap."""
+    return store.db.execute(
+        "SELECT (SELECT COALESCE(SUM(cost), 0) FROM ai_request)"
+        " + (SELECT COALESCE(SUM(cost), 0) FROM ai_suggestion)"
+    ).fetchone()[0]
 
 
-def allow(store: Store, worst: float, this_draft: float, past_tell: bool) -> None:
-    """Refuse a request that, at its worst, would pass a cap."""
+def allow_total(store: Store, worst: float, past_tell: bool, go_on: str) -> None:
+    """Refuse a request that, at its worst, would pass the plan's cap, or the mark
+    where John is told. `go_on`: how to go on past the mark."""
     total = spent(store)
-    if this_draft + worst > PER_DRAFT_CAP:
-        raise DraftError(
-            f"this request could cost ${worst:.2f}, and this draft has spent ${this_draft:.2f}:"
-            f" over the ${PER_DRAFT_CAP:.2f} a draft may cost"
-        )
     if total + worst > TOTAL_CAP:
         raise DraftError(
             f"${total:.2f} spent of the plan's ${TOTAL_CAP:.2f}: this request could pass it"
@@ -906,9 +914,18 @@ def allow(store: Store, worst: float, this_draft: float, past_tell: bool) -> Non
     if total + worst > TELL_AT and not past_tell:
         raise DraftError(
             f"${total:.2f} spent, and this request could take it past ${TELL_AT:.2f}, where"
-            " John asked to be told before more is spent. Once he says go on:"
-            " drafter draft … --past-tell-mark"
+            f" John asked to be told before more is spent. Once he says go on: {go_on}"
         )
+
+
+def allow(store: Store, worst: float, this_draft: float, past_tell: bool) -> None:
+    """Refuse a request that, at its worst, would pass a cap."""
+    if this_draft + worst > PER_DRAFT_CAP:
+        raise DraftError(
+            f"this request could cost ${worst:.2f}, and this draft has spent ${this_draft:.2f}:"
+            f" over the ${PER_DRAFT_CAP:.2f} a draft may cost"
+        )
+    allow_total(store, worst, past_tell, "drafter draft … --past-tell-mark")
 
 
 # drafting
@@ -953,23 +970,57 @@ def _record(
     return cur.lastrowid
 
 
-def _settle(store: Store, row: int, **values: Any) -> bool:
+def _settle(store: Store, row: int, table: str = "ai_request", **values: Any) -> bool:
     """Settle a row; False if the store stayed busy (the row then keeps its worst
     case, which only overcounts, and the answer is kept by the caller)."""
     try:
-        _settle_now(store, row, **values)
+        _settle_now(store, row, table=table, **values)
         return True
     except sqlite3.OperationalError:
         return False
 
 
-def _settle_now(store: Store, row: int, **values: Any) -> None:
+def _settle_now(store: Store, row: int, *, table: str = "ai_request", **values: Any) -> None:
     columns = ", ".join(f"{k} = ?" for k in values)
     with store.transaction():
         store.db.execute(
-            f"UPDATE ai_request SET settled = 1, {columns} WHERE id = ?",  # noqa: S608 - fixed names
+            f"UPDATE {table} SET settled = 1, {columns} WHERE id = ?",  # noqa: S608 - fixed names
             (*values.values(), row),
         )
+
+
+def send(client: Any, worst: float, settle: Callable[..., bool], **request: Any) -> Any:
+    """One request, already recorded at `worst`. A failure is settled, at nothing when
+    nothing was generated and at the worst case when that can't be told, and raised."""
+    import anthropic  # only a request needs it
+    import httpx2
+
+    try:
+        return client.messages.create(**request)
+    except anthropic.APIStatusError as exc:
+        # The API refused the request itself: nothing was generated.
+        settle(cost=0.0, stop_reason=f"HTTP {exc.status_code}", request_id=exc.request_id)
+        raise DraftError(f"the API answered HTTP {exc.status_code}: {exc.message}") from None
+    except anthropic.APIConnectionError as exc:
+        if isinstance(exc.__cause__, httpx2.ConnectError | httpx2.ConnectTimeout):
+            # No connection was made: nothing left the machine.
+            settle(cost=0.0, stop_reason=f"not sent: {type(exc.__cause__).__name__}")
+            raise DraftError(
+                f"couldn't reach the API ({type(exc.__cause__).__name__}); nothing was sent"
+            ) from None
+        # It may have run and been billed: the worst case stands.
+        settle(cost=worst, stop_reason=f"no answer: {type(exc).__name__}")
+        raise DraftError(
+            f"no answer from the API ({type(exc).__name__}); the most it could have cost,"
+            f" ${worst:.2f}, is counted"
+        ) from None
+    except Exception as exc:  # noqa: BLE001
+        # Whether it reached the API can't be told: the worst case stands.
+        settle(cost=worst, stop_reason=f"failed: {type(exc).__name__}")
+        raise DraftError(
+            f"the request failed ({type(exc).__name__}: {exc}); the most it could have"
+            f" cost, ${worst:.2f}, is counted"
+        ) from None
 
 
 def draft(
@@ -987,9 +1038,6 @@ def draft(
     `names`: package names that would give a package away in prose (default: the
     vendors' own for these CVEs). `gathered`: the linked pages (B.1), fetched by
     the caller, which holds the network."""
-    import anthropic  # only a draft needs it
-    import httpx2
-
     decision = in_scope(approved(store, cves))
     cves = list(decision.cves)
     found = sources(store, cves)
@@ -1016,43 +1064,19 @@ def draft(
             raise DraftError(f"the store is busy ({exc}); nothing was sent: try again") from None
         record = {"attempt": attempt, "cost": worst, "row": row}
         requests.append(record)
-        try:
-            response = client.messages.create(
-                model=MODEL,
-                max_tokens=MAX_TOKENS,
-                system=system,
-                messages=messages,
-                output_config={
-                    "effort": EFFORT,
-                    "format": {"type": "json_schema", "schema": SCHEMA},
-                },
-            )
-        except anthropic.APIStatusError as exc:
-            # The API refused the request itself: nothing was generated.
-            record["cost"] = 0.0
-            _settle(store, row, cost=0.0, stop_reason=f"HTTP {exc.status_code}",
-                    request_id=exc.request_id)  # fmt: skip
-            raise DraftError(f"the API answered HTTP {exc.status_code}: {exc.message}") from None
-        except anthropic.APIConnectionError as exc:
-            if isinstance(exc.__cause__, httpx2.ConnectError | httpx2.ConnectTimeout):
-                # No connection was made: nothing left the machine.
-                record["cost"] = 0.0
-                _settle(
-                    store, row, cost=0.0, stop_reason=f"not sent: {type(exc.__cause__).__name__}"
-                )
-                raise DraftError(f"couldn't reach the API ({type(exc.__cause__).__name__});"
-                                 " nothing was sent") from None  # fmt: skip
-            # It may have run and been billed: the worst case stands.
-            _settle(store, row, cost=worst, stop_reason=f"no answer: {type(exc).__name__}")
-            raise DraftError(f"no answer from the API ({type(exc).__name__}); the most it"
-                             f" could have cost, ${worst:.2f}, is counted") from None  # fmt: skip
-        except Exception as exc:  # noqa: BLE001
-            # Whether it reached the API can't be told: the worst case stands.
-            _settle(store, row, cost=worst, stop_reason=f"failed: {type(exc).__name__}")
-            raise DraftError(
-                f"the request failed ({type(exc).__name__}: {exc}); the most it could have"
-                f" cost, ${worst:.2f}, is counted"
-            ) from None
+        response = send(
+            client,
+            worst,
+            lambda row=row, **values: _settle(store, row, **values),
+            model=MODEL,
+            max_tokens=MAX_TOKENS,
+            system=system,
+            messages=messages,
+            output_config={
+                "effort": EFFORT,
+                "format": {"type": "json_schema", "schema": SCHEMA},
+            },
+        )
         record["cost"] = cost(response.usage)
         record["request_id"] = response._request_id
         record["stop_reason"] = response.stop_reason
@@ -1225,6 +1249,9 @@ def _wrap(text: str, width: int = 80) -> list[str]:
 def ledger(store: Store) -> list[dict]:
     rows = store.db.execute(
         "SELECT id, sent_at, cves, model, attempt, settled, request_id, stop_reason, cost"
-        " FROM ai_request ORDER BY id"
+        " FROM ai_request"
+        # A suggestion is asked once: no tries to count (attempt NULL).
+        " UNION ALL SELECT id, sent_at, cves, model, NULL, settled, request_id, stop_reason,"
+        " cost FROM ai_suggestion ORDER BY sent_at, attempt, id"
     ).fetchall()
     return [dict(r) for r in rows]

@@ -63,7 +63,7 @@ and sign. AGPL-3.0. Python 3.12 or later.
   re-pinning, update the bands in `drafter/vocabulary.py` from the checker's
   `docs/checks.md` at that commit (`tests/test_weights.py`).
 - **AI spending caps** (`drafter/draft.py`): `PER_DRAFT_CAP`, `TOTAL_CAP`
-  and `TELL_AT`. Changing one is the maintainer's decision. Drafting needs
+  and `TELL_AT`, and `CAP` in `drafter/suggest.py`. Changing one is the maintainer's decision. Drafting needs
   `ANTHROPIC_API_KEY`; tests never call the API.
 - **The store's schema** (`SCHEMA_VERSION` in `drafter/store.py`): bump it
   for any change to the tables, with the migration, since an older drafter

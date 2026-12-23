@@ -266,3 +266,13 @@ td { overflow-wrap: anywhere; }
 .sources form.add { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
 .sources form.add input[type="url"] { flex: 1 1 18rem; min-width: 0; padding: 6px 8px; border: 1px solid var(--rule); border-radius: 8px; background: var(--sheet); color: var(--ink); font: inherit; }
 .btn-small { padding: 4px 10px; font-size: 0.85rem; background: transparent; color: var(--accent); border-color: var(--accent); }
+
+/* Suggest signs: the AI's answer, set apart from the feeds' words and the person's */
+.decide .when { color: var(--quiet); font-size: 0.85rem; }
+.suggest { margin: 4px 0; }
+.suggested { padding: 8px 12px; background: var(--code); border-radius: 10px; font-size: 0.92rem; overflow-wrap: anywhere; }
+.suggested h4 { margin: 0 0 4px; font-size: 0.92rem; }
+.suggested ul { margin: 6px 0; padding-left: 1.2rem; }
+.suggested li { margin: 6px 0; }
+.suggested li .when { display: block; }
+.suggested p { margin: 6px 0; }
