@@ -221,6 +221,11 @@ def _parser() -> argparse.ArgumentParser:
     web.add_argument(
         "--days", type=int, default=30, help="signalled in the last N days (default: %(default)s)"
     )
+    web.add_argument(
+        "--past-tell-mark",
+        action="store_true",
+        help="let Suggest signs spend past the $5 mark (once John has said to go on)",
+    )
     commands.add_parser("decisions", help="every approve and reject, newest first (A.4)")
     return parser
 
@@ -498,7 +503,8 @@ def _web(home: Path, args) -> int:
     if args.packs is not None and not (args.packs / "index.yaml").is_file():
         print(f"--packs: no index.yaml in {safe(args.packs)}", file=sys.stderr)
         return 2
-    site = web.Site(home=home, port=args.port, origin=origin, days=args.days, packs=args.packs)
+    site = web.Site(home=home, port=args.port, origin=origin, days=args.days, packs=args.packs,
+                    past_tell=args.past_tell_mark)  # fmt: skip
     try:
         server = web.make_server(site)
     except (StoreError, OSError, sqlite3.Error) as exc:
@@ -780,22 +786,24 @@ def _pack_write(ctx: Context, args) -> int:
 
 
 def _spend(store: Store) -> int:
-    from drafter import draft
+    from drafter import draft, suggest
 
     rows = draft.ledger(store)
     for r in rows:
+        asked = f"try {r['attempt']}" if r["attempt"] else "suggestion"
         state = "" if r["settled"] else "  (never settled: counted at its most)"
         print(
             safe(
                 f"{r['sent_at'][:16].replace('T', ' ')}  {', '.join(json.loads(r['cves']))}"
-                f"  try {r['attempt']}  {r['stop_reason'] or '?'}  ${r['cost']:.4f}"
+                f"  {asked}  {r['stop_reason'] or '?'}  ${r['cost']:.4f}"
                 f"  {r['request_id'] or ''}{state}"
             )
         )
     total = draft.spent(store)
     print(
         f"spent ${total:.2f} of ${draft.TOTAL_CAP:.2f}; at most ${draft.PER_DRAFT_CAP:.2f} a"
-        f" draft; John is told at ${draft.TELL_AT:.2f} ({draft.MODEL}, D6)"
+        f" draft and ${suggest.CAP:.2f} a suggestion; John is told at"
+        f" ${draft.TELL_AT:.2f} ({draft.MODEL}, D6)"
     )
     return 0
 

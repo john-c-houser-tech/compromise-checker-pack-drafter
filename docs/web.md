@@ -1,7 +1,8 @@
 # The candidate page (A.4)
 
 `drafter web` serves the candidate list as a page, where a person approves or
-rejects each threat. It runs no AI and drafts nothing: an approval is the go-ahead
+rejects each threat. It drafts nothing, and sends nothing to the AI unless **Suggest
+signs** is pressed (below): an approval is the go-ahead
 a later stage (A.5) will need (it spends AI money, then a person's review and
 signature), and a rejection says why not.
 
@@ -138,6 +139,42 @@ window, 30 days by default).
   section or package families changed since the page loaded is refused (409);
   the page shows the threat as it now stands, with the reason kept in its box.
 
+## Suggest signs (John, 2026-12-23)
+
+"What would it leave on a server?" is the hardest question on the card, and it comes
+before any draft. **Suggest signs**, on the form, asks the AI that one question and
+shows the answer above the form: the signs, or that it found nothing the checker
+could see, and why. A failed later try never hides an answer already there.
+The box stays the person's to fill, and a suggestion never approves or rejects.
+
+- **What is sent:** the vendors' own records for the card's CVEs and the pages they
+  link to, fetched by B.1's rules (`docs/draft.md`). Never anything typed on the page.
+- **What is shown:** each sign names the built-in check, event type or snapshot
+  section that would show it; one naming anything the checker doesn't have is left
+  out and counted. It says whether the sign points to this threat, could come from any
+  break-in that ran code, or shows on healthy servers too. A quote is looked up in the
+  sources sent: found, it is shown with its source, for the person to judge whether it
+  supports the sign; otherwise the sign reads as the AI's inference.
+- **Cost:** one request, no second try, to the drafts' model, at most $0.30 at its
+  worst. It counts in the same $10 plan cap and stops at the same $5 mark as drafts
+  ([draft.md](draft.md), Spending); `drafter web --past-tell-mark` goes on past the
+  mark, once John has said so. `drafter spend` lists each one. Linked pages are left
+  out to fit the $0.30; if the vendors' records alone don't fit, nothing is sent.
+- **A second press while one is running** (a double click, another tab) waits for the
+  first and shows its answer, rather than paying twice.
+- **Kept:** every request, its sources and its answer (`ai_suggestion`, schema 10). A
+  card shows the last one for exactly its CVEs, so a CVE joining asks afresh.
+
+It needs an API key, which the page's service reads from its own file (the hourly run
+never holds it). Without one the card says the button is off:
+
+    umask 077; mkdir -p ~/.config/pack-drafter
+    echo "ANTHROPIC_API_KEY=$(op read 'op://Personal/Anthropic API Key/notesPlain')" \
+      > ~/.config/pack-drafter/web.env
+    cp contrib/systemd/pack-drafter-web.service ~/.config/systemd/user/
+    systemctl --user daemon-reload
+    systemctl --user restart pack-drafter-web
+
 ## Sources you add (B.2, D9)
 
 An approved threat's card has **Sources you added**: an address field, the pages
@@ -159,8 +196,8 @@ The one-hop list needs the linked pages read. A draft reads them, but so does
 to the AI), so the list fills before the first draft, and the draft then reads the
 same pages from the store if within the day.
 
-This is the only time the page reaches the network, and only when **Add** is
-pressed, for that one address (`drafter/added.py`):
+**Add** is the only time the page fetches an address a person typed or picked, and
+only that one (`drafter/added.py`):
 
 - https on the default port, with no login in the address;
 - every address the name resolves to must be public (never private, loopback,
@@ -179,7 +216,7 @@ only to a threat's current approve.
 
 It is for one person on one laptop (plan D7): it listens on 127.0.0.1 only and has
 no login. Any site open in the same browser could still send a form to it, so a
-decision is taken only when:
+decision, an added source or a request for signs is taken only when:
 
 - the `Origin` is the page's own (`--origin`, or 127.0.0.1 and localhost on its
   port), and `Sec-Fetch-Site`, when the browser sends it, says same-origin. (The
@@ -188,12 +225,12 @@ decision is taken only when:
   since sandboxed frames on any site send it too);
 - the form carries the token of this run of the server (restarting it means
   loading the page again);
-- it is an ordinary form post of at most 8 KB; and
+- it is an ordinary form post of at most 16 KB; and
 - the `Host` is one the page answers to, which also stops a hostile name being
   pointed at 127.0.0.1 to read the page.
 
 One slow client can't hold up the page (a thread per request).
-Everything shown comes from the feeds and is escaped. The page runs no scripts,
+Everything shown, the feeds' words and the AI's, is escaped. The page runs no scripts,
 and its Content-Security-Policy allows none; it can't be framed.
 
 ## Running it

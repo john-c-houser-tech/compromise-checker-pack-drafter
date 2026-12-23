@@ -6,11 +6,16 @@ One person on one laptop (plan D7): it listens on 127.0.0.1 only, behind Caddy a
 https://packs.localhost:8443, and has no login. Any site open in the same browser
 can still send a form to it, so a decision is taken only with this page's own
 origin, a token from this run of the server, and a Host it expects (which also
-stops a hostile name being pointed at 127.0.0.1). Everything shown comes from the
-feeds and is escaped; the page runs no scripts, and its policy allows none.
+stops a hostile name being pointed at 127.0.0.1). Everything shown, the feeds' words
+and the AI's, is escaped; the page runs no scripts, and its policy allows none.
 
-B.2: an approved card's "add a source" form is the one thing that makes the page
-reach the network: once, for the address given, by drafter/added.py's rules.
+The page reaches the network only when a button says so. B.2: an approved card's "add
+a source" form fetches the address given, once, by drafter/added.py's rules, and "Read
+the linked pages" beside it fetches those by B.1's.
+
+"Suggest signs" (2026-12-23) is the one thing that sends anything to the AI or spends
+money: once a press, by drafter/suggest.py's rules (it reads the linked pages too, by
+B.1's), and only with an API key set.
 """
 
 from __future__ import annotations
@@ -19,9 +24,11 @@ import datetime as dt
 import getpass
 import hmac
 import logging
+import os
 import re
 import secrets
 import sqlite3
+import threading
 import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -38,8 +45,10 @@ from drafter import (
     candidates,
     cards,
     decisions,
+    draft,
     linked,
     packs,
+    suggest,
     timeutil,
     upgrade,
 )
@@ -89,6 +98,19 @@ SECTIONS = (
 )
 
 
+def _ai_client() -> Callable | None:
+    """How to reach the AI, or None without a key: the page then offers no suggestions."""
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        return None
+
+    def client():
+        import anthropic  # only a suggestion needs it
+
+        return anthropic.Anthropic(max_retries=0, timeout=300)
+
+    return client
+
+
 @dataclass
 class Site:
     home: Path
@@ -102,6 +124,10 @@ class Site:
     fetch_added: Callable = field(default_factory=lambda: added.get)  # B.2's open fetcher
     # B.1's fetcher, for the button: one try, 15 seconds, so a click can't hang long
     feed_fetcher: Callable = field(default_factory=lambda: lambda: Fetcher(timeout=15, attempts=1))
+    ai: Callable | None = field(default_factory=_ai_client)
+    past_tell: bool = False  # suggestions may spend past the mark where John is told
+    # One suggestion at a time: a second press waits, then finds the first one's answer.
+    asking: threading.Lock = field(default_factory=threading.Lock)
 
     @property
     def store_path(self) -> Path:
@@ -232,6 +258,9 @@ def view(site: Site, store: Store) -> dict:
             card["sources"] = (
                 _sources(store, st.decision, now) if st.word == "approve" and st.decision else None
             )
+            if card["decidable"]:
+                card["asked"] = suggest.last(store, card["cves"])
+                card["suggestion"] = suggest.last(store, card["cves"], usable=True)
             built.append(card)
             if card["decidable"]:
                 shown.append(group)
@@ -261,6 +290,12 @@ def view(site: Site, store: Store) -> dict:
         "older": sum(
             1 for s in sections for card in s["cards"] if card["older"] and not card["covered"]
         ),
+        "suggests": {
+            "on": site.ai is not None,
+            "cap": suggest.CAP,
+            "spent": draft.spent(store),
+            "total": draft.TOTAL_CAP,
+        },
         "history": decided,
         "groups": recent + earlier,
         "shown": shown,
@@ -328,8 +363,6 @@ def _page_links(store: Store, fetch_id: int, url: str) -> list[str]:
 def _read_already(store: Store, decision: decisions.Decision) -> set[str]:
     """The addresses the vendors' records give for this threat: of these, the linked
     pages of the five kinds are the ones the drafter fetches by itself (B.1)."""
-    from drafter import draft
-
     vendor = draft.sources(store, list(decision.cves))
     return set().union(*(s.urls for s in vendor)) if vendor else set()
 
@@ -351,7 +384,7 @@ def page(site: Site, data: dict, *, error: str | None = None, kept: dict | None 
         **{k: v for k, v in data.items() if k not in ("groups", "shown")},
         token=site.token,
         error=error,
-        kept={"anchor": "", "reason": "", "leaves": "", **(kept or {})},
+        kept={"anchor": "", "reason": "", "leaves": "", "note": "", **(kept or {})},
         version=__version__,
     )
 
@@ -481,7 +514,7 @@ class Handler(BaseHTTPRequestHandler):
         # Read before any refusal, so the connection is left clean for Caddy.
         raw = self.rfile.read(length)
         path = urllib.parse.urlsplit(self.path).path
-        if path not in ("/decide", "/source"):
+        if path not in ("/decide", "/source", "/suggest"):
             self._text(HTTPStatus.NOT_FOUND, "not here")
             return
         why = self._refuse()
@@ -513,16 +546,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._source(fields)
             return
-        if set(fields) != set(form) or not {
-            "token",
-            "kind",
-            "cves",
-            "families",
-            "signs",
-            "verdict",
-            "reason",
-            "leaves",
-        } <= set(fields):
+        # Suggest signs is a button on the decide form: the same fields, but no verdict.
+        needed = {"token", "kind", "cves", "families", "signs", "reason", "leaves"}
+        needed.add("after" if path == "/suggest" else "verdict")
+        if set(fields) != set(form) or not needed <= set(fields):
             self._text(HTTPStatus.BAD_REQUEST, "the form is missing a field")
             return
         if not hmac.compare_digest(fields["token"].encode(), self.site.token.encode()):
@@ -531,6 +558,9 @@ class Handler(BaseHTTPRequestHandler):
                 HTTPStatus.FORBIDDEN,
                 "the page is from an earlier run of the server; load it again and decide there",
             )
+            return
+        if path == "/suggest":
+            _suggest_post(self, fields)
             return
         self._decide(fields)
 
@@ -570,13 +600,7 @@ class Handler(BaseHTTPRequestHandler):
                         + (
                             "what you wrote is kept in its boxes."
                             if kept["anchor"]
-                            else "it has no form now, so here is your reason: "
-                            + _quoted(fields["reason"])
-                            + (
-                                "; and what it would leave: " + _quoted(fields["leaves"])
-                                if fields["leaves"].strip()
-                                else ""
-                            )
+                            else _typed(fields)
                         ),
                         kept=kept,
                     ),
@@ -687,7 +711,100 @@ def _source_post(handler: Handler, fields: dict[str, str]) -> None:
         store.close()
 
 
+def _changed_meanwhile(trouble: str | None, asked: suggest.Suggestion | None) -> str:
+    """What to say when the threat changed while the AI was asked about it: its new
+    card won't show the answer, which is about the old CVEs, so it is given here."""
+    text = "That threat changed while the AI was asked. "
+    if trouble or asked is None or asked.shown is None:
+        return text + (trouble or "")
+    signs = " ".join(s["sign"] for s in asked.shown["signs"]) or "no signs it could name."
+    return f"{text}Its answer, about the threat as it was: {signs} {asked.shown['why']}"
+
+
+def _suggest_post(handler: Handler, fields: dict[str, str]) -> None:
+    """Ask the AI what the threat on this card would leave on a server."""
+    site = handler.site
+    if site.ai is None:
+        handler._text(HTTPStatus.SERVICE_UNAVAILABLE, "suggestions need an API key: docs/web.md")
+        return
+    try:
+        after = int(fields["after"])
+    except ValueError:
+        handler._text(HTTPStatus.BAD_REQUEST, "the form couldn't be read")
+        return
+    try:
+        store = Store(site.store_path)
+    except (StoreError, sqlite3.Error) as exc:
+        handler._text(HTTPStatus.SERVICE_UNAVAILABLE, _unreadable(exc))
+        return
+    try:
+        # As `drafter draft` does: wait for the hourly run's writes, rather than fail to
+        # keep an answer that has been paid for.
+        store.db.execute("PRAGMA busy_timeout = 120000")
+        with site.asking:
+            data = view(site, store)
+            cves = [c for c in fields["cves"].split(",") if c]
+            families = [f for f in fields["families"].split(",") if f]
+            threat = find(data["shown"], fields["kind"], cves, families, fields["signs"])
+            kept = {
+                "anchor": nearest(data["shown"], cves),
+                "reason": fields["reason"],
+                "leaves": fields["leaves"],
+            }
+            status, trouble = HTTPStatus.OK, None
+            if threat is None:
+                status = HTTPStatus.CONFLICT
+                trouble = "That threat changed since the page loaded; nothing was asked."
+                if not kept["anchor"]:
+                    trouble += " As for what you wrote: " + _typed(fields)
+            else:
+                newest = suggest.last(store, cves)
+                # Newer than the page showed (a double click, another tab): show that
+                # one rather than pay for the same question twice.
+                if newest is None or newest.id <= after:
+                    ctx = Context(store=store, fetcher=site.feed_fetcher(), now=site.now)
+                    try:
+                        suggest.ask(store, cves, site.ai(), ctx, by=site.by, now=site.now,
+                                    past_tell=site.past_tell)  # fmt: skip
+                    except draft.DraftError as exc:
+                        status = HTTPStatus.BAD_GATEWAY
+                        trouble = f"No suggestion: {exc}."
+                    # Asking takes a while: the hourly run may have changed the threat.
+                    data = view(site, store)
+                    if find(data["shown"], fields["kind"], cves, families, fields["signs"]) is None:
+                        status = HTTPStatus.CONFLICT
+                        trouble = _changed_meanwhile(trouble, suggest.last(store, cves))
+                        kept["anchor"] = nearest(data["shown"], cves)
+                        if not kept["anchor"]:
+                            trouble += " As for what you wrote: " + _typed(fields)
+        if trouble is None and not (fields["reason"].strip() or fields["leaves"].strip()):
+            handler.send_response(HTTPStatus.SEE_OTHER)
+            handler.send_header("Location", f"/#{anchor(threat)}")
+            handler.send_header("Content-Length", "0")
+            handler.end_headers()
+            return
+        # Said on the card, where the button's address lands; at the top too if that
+        # card has gone, since the browser then stays there.
+        if kept["anchor"]:
+            kept["note"] = trouble or ""
+            if kept["anchor"] == "t-" + min(cves).lower():
+                trouble = None
+        handler._html(status, page(site, view(site, store), error=trouble, kept=kept))
+    except sqlite3.Error as exc:
+        handler._text(HTTPStatus.SERVICE_UNAVAILABLE, f"the store is busy; try again: {exc}")
+    finally:
+        store.close()
+
+
 _ANCHOR = re.compile(r"t-cve-[0-9]{4}-[0-9]{4,9}")
+
+
+def _typed(fields: dict[str, str]) -> str:
+    """What was typed for a threat that has no form any more, given back in words."""
+    text = "it has no form now, so here is your reason: " + _quoted(fields["reason"])
+    if fields["leaves"].strip():
+        text += "; and what it would leave: " + _quoted(fields["leaves"])
+    return text
 
 
 def _quoted(reason: str) -> str:
