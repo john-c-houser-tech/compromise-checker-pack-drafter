@@ -206,7 +206,7 @@ def test_the_caps_are_the_plans_and_shared_with_drafts(seeded, monkeypatch):
     with pytest.raises(draft.DraftError, match=r"plan's \$10.00"):
         _ask(seeded, p, past_tell=True)
     monkeypatch.setattr(suggest, "CAP", 0.01)
-    with pytest.raises(draft.DraftError, match=r"over the \$0.01"):
+    with pytest.raises(draft.DraftError, match=r"over the \$0.01 a suggestion may cost$"):
         _ask(seeded, p, past_tell=True)
     assert p.sent == []
 

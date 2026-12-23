@@ -259,7 +259,7 @@ def ask(
     worst = _worst(cves, found)
     if worst > CAP:
         raise DraftError(
-            f"this request could cost ${worst:.2f}, over the ${CAP:.2f} a suggestion may"
+            f"this request could cost ${worst:.2f}, over the ${CAP:.2f} a suggestion may cost"
         )
     sent = [{"name": s.name, "fetch": s.fetch_id, "sha256": s.sha256} for s in found]
     try:
