@@ -161,8 +161,9 @@ The box stays the person's to fill, and a suggestion never approves or rejects.
   answer its signs don't bear out reads *Unsure*, with why and without the chance: every
   sign was left out, or it is a yes with no sign, only weak ones, or one that wasn't weak
   left out.
-- **Use this**, with a yes none of whose signs were left out (for any reason), puts the line shown in the
-  box after anything typed there, to edit. It records nothing and asks nothing.
+- **Use this**, with a yes none of whose signs were left out (for any reason), puts the
+  reason shown, without the verdict or the chance, in the box after anything typed
+  there, to edit. It records nothing and asks nothing.
 - **How far to trust it:** each decision keeps the latest answer its card showed (schema
   11), and the Decisions table shows that verdict. Above it, yeses and noes are counted
   apart, each threat once by its latest decision. The AI only says whether signs are
