@@ -5,18 +5,20 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import subprocess
 import threading
 import urllib.parse
 
 import httpx2
 import pytest
 
-from drafter import cli, decisions, draft, suggest, web
+from drafter import cli, decisions, draft, suggest, vocabulary, web
+from drafter.checkerformat import CHECKER_COMMIT
 from drafter.feeds import Context
 from drafter.store import _SCHEMA, _STEPS, Store
 from tests.conftest import NOW, FakeFetcher
 from tests.test_candidates import _nvd, _pkg, _vendor
-from tests.test_draft import CVE, KEY, Provider, _cve, _threat, message
+from tests.test_draft import CHECKER, CVE, KEY, Provider, _cve, _threat, message
 from tests.test_web import PHP, Page, _card_html, _seed
 
 GOOD = {
@@ -681,3 +683,84 @@ def test_schema_10_moves_up_and_keeps_its_decisions(tmp_path):
     [d] = decisions.history(s)
     assert d.ai_seen is None and suggest.seen(s, d) is None
     s.close()
+
+
+# what the checker can't see
+
+
+def test_the_limits_are_sent_and_name_what_the_checker_has(seeded):
+    assert all(suggest.known(i) is not None for ids in vocabulary.LIMITS for i in ids)
+    assert all(text in suggest.SYSTEM for text in vocabulary.LIMITS.values())
+    limits = suggest.SYSTEM.split("The limits: where these stop seeing.")[1]
+    said = {i: "" for i in ("web.worker_child", "web.exploit", "files.web", "web.request")}
+    for line in limits.splitlines()[2:]:
+        ids, _, text = line.strip().partition(": ")
+        for i in ids.split(", "):
+            said[i] = said.get(i, "") + text
+    assert set(said) == {i for ids in vocabulary.LIMITS for i in ids}
+    # what the first answers got wrong (Axis and Apache, 2026-12-23), or nearly would have
+    java = "Not what a Java server (Tomcat, Jetty, JBoss) or another application server"
+    assert java in said["web.worker_child"] and "even as www-data" in said["web.worker_child"]
+    assert "%3F, a line break, request smuggling" in said["web.exploit"]
+    assert "Tomcat's webapps and other application folders aren't among" in said["files.web"]
+    assert "a script in an upload" in said["files.web"] and "show at once" in said["files.web"]
+    assert "web_files lists every script there each time" in said["files.web"]
+    assert "unusual_files lists every file still in /tmp" in said["files.scratch"]
+    assert "In the user agent, PHP code, JNDI, Shellshock" in said["web.exploit"]
+    assert "only if the owner chose to share them" in said["web.request"]
+    # the reasoning is written before the verdict, in the order the schema gives
+    order = list(suggest.SCHEMA["properties"])
+    assert order == suggest.SCHEMA["required"] and order[0] == "why"
+    assert order[-2:] == ["chance", "reason"]
+
+
+# file: what LIMITS rests on, as the checker's code has it. One that is gone after a
+# re-pin means the limit beside it must be read again, not that the string be changed.
+FACTS = {
+    "checker/checks/web.py": (
+        r'WEB_WORKERS = re.compile(r"^(?:php-fpm[\d.]*|php-cgi[\d.]*|lsphp[\d.]*'
+        r'|httpd|apache2|nginx)$")',
+        'WEB_USERS = {"www-data", "apache", "nginx", "http", "wwwrun", "lighttpd"}',
+        "and bool(WEB_UNIT.search(",
+        "if uid not in webs:",
+        'diff = context.changes("web_files") or {}',
+        "answered = status >= 500 or (200 <= status < 300 and script)",
+        '"upstream" in (f.get("message") or "")',
+        "answered.get(network) or upstream.get(network)",
+        "ERROR_BURST = 20\nERROR_WINDOW = timedelta(minutes=5)",
+    ),
+    "checker/events.py": (
+        "status >= 500\n            or attacks\n            or agent_attacks\n"
+        "            or WEB_SCRIPT_PATH.search(target)\n"
+        "            or (status < 300 and WEB_SENSITIVE_PATH.search(path))\n        )\n"
+        "        if not keep:",
+        'elif name != "traversal" and pattern.search(agent):',
+        '["jndi", "nul", "php_code", "php_wrapper", "shell", "shellshock", "sql", "traversal"]',
+    ),
+    "checker/collector/collector.py": (
+        'DEFAULT_WEB_ROOTS = ("/var/www", "/srv/www", "/srv/http", "/usr/share/nginx/html")',
+        'WEB_LOG_DIRS = ("/var/log/nginx", "/var/log/apache2", "/var/log/httpd",'
+        ' "/var/log/php-fpm")',
+        'if kind == "access" and not access:',
+        'choice = run.settings.get("exec_records") or "web"',
+        "(?:sh|bash|curl|wget|nc|python3?|perl|id|whoami)",
+        "note(walk_place(run, module, top, MAX_SCRATCH_ENTRIES, _everything, _runnable))",
+        r'(rb"\bunion\b[\s+/*]+(?:all[\s+/*]+)?select\b|\bsleep\s*\(\s*\d")'[1:-1],
+    ),
+    "checker/checks/files.py": (
+        'UPLOADS = re.compile(r"/(?:uploads?|files|media|images?|tmp|cache|wp-content/uploads)/"',
+        'if item.get("place") in SCRATCH and item.get("type") == "-" and item.get("kind"):',
+    ),
+    "checker/checks/processes.py": ("if not _is_shell(p) and not same:",),
+    # recording program starts takes audit rules, which the owner installs
+    "docs/auditd-web.rules": ("# Install as root:", "-S execve,execveat -F euid=www-data"),
+    "checker/checks/network.py": ("if not _open(sock) or str(_address(",),
+}
+
+
+@pytest.mark.skipif(not (CHECKER / ".git").exists(), reason="no checker clone beside this one")
+@pytest.mark.parametrize("path", FACTS)
+def test_the_limits_rest_on_the_checkers_code_at_its_commit(path):
+    git = ["git", "-C", str(CHECKER), "show", f"{CHECKER_COMMIT}:{path}"]
+    code = subprocess.run(git, capture_output=True, text=True, check=True).stdout  # noqa: S603
+    assert [fact for fact in FACTS[path] if fact not in code] == []

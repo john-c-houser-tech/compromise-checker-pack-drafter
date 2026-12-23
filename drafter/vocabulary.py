@@ -6,7 +6,8 @@ and a draft naming anything else is refused.
 
 Checks and sections: generated from checker.checks.load_checks() and
 checker.snapshot.SECTIONS at that commit (scripts/vocabulary.py). Events: the types
-and fields checker/events.py writes there, those a threat's detection can use.
+and fields checker/events.py writes there, those a threat's detection can use. LIMITS:
+written by hand from the checker's code there.
 """
 
 from __future__ import annotations
@@ -363,6 +364,96 @@ SECTIONS: dict[str, str] = {  # name: what it holds
     "mail_config": "mail server settings: relay host, trusted networks, relay restrictions, services",
 }
 
+
+# What the names above don't say: where a check, event or section stops seeing. Written
+# by hand from the checker's code at the pinned commit, for the ones suggestions lean on
+# most (John, 2026-12-23: "a web worker started a shell" was read as covering Java, which
+# it doesn't). tests/test_suggest.py holds the facts they rest on to that commit.
+LIMITS: dict[tuple[str, ...], str] = {
+    ("web.worker_child",): (
+        "among running programs, only what nginx, Apache or PHP (php-fpm, php-cgi, lsphp)"
+        " started, or what a web account (www-data, apache, nginx, http, wwwrun, lighttpd, or"
+        " one the owner named) runs inside those servers' own services. Not what a Java"
+        " server (Tomcat, Jetty, JBoss) or another application server (Gunicorn, Node)"
+        " starts, even as www-data. Programs that have ended show only if the server's audit"
+        " log records program starts, which it does only if the owner added audit rules for it"
+        " (Ubuntu and RHEL ship none); there, any"
+        " web account's count, whatever the server. Only suspicious programs count: an"
+        " interactive shell or a hostile command, a download or network tool, a scheduler,"
+        " reconnaissance, an interpreter, or a program run from /tmp, a web root or a home."
+    ),
+    ("process.exec",): (
+        "only from the server's audit log, which records program starts only if the owner"
+        " added audit rules for it (Ubuntu and RHEL ship none). Of those recorded, the checker"
+        " reads the web accounts' unless the owner chose more accounts."
+    ),
+    ("web.request", "web.exploit", "web.new_script_hit"): (
+        "only from nginx's and Apache's access logs in the common or combined format (not"
+        " JSON), and only if the owner chose to share them. An application server's own"
+        " access log (Tomcat's) isn't read. The path and the parameters' names are kept, but"
+        " query values are masked, and so is a referrer after its host. A request's body and"
+        " its other headers, the user agent aside, are never there. A request is kept only if"
+        " it was answered with a server error (5xx), carries an attack string web.exploit"
+        " knows, is for a script (.php, .jsp, .cgi and the like), or got a successful answer"
+        " for a secrets, repository or backup file (.env, .git, .bak, .sql, an archive);"
+        " every other one is only counted, so no rule can match it."
+    ),
+    ("web.exploit",): (
+        "in a request's path, only ../ (also as %2e%2e/, but not mixed or double encodings"
+        " such as .%2e/ or ..%2f), PHP code, JNDI lookups (Log4Shell), Shellshock and a NUL"
+        " byte. In query values and referrers, those in any encoding, and PHP stream"
+        " wrappers, UNION SELECT, SLEEP(), $(, and sh, bash, curl, wget, nc, python, perl,"
+        " id or whoami after a separator. In the user agent, PHP code, JNDI, Shellshock and a"
+        " NUL byte: such a request is kept, but only Shellshock that a CGI program (.cgi, or"
+        " under /cgi-bin/) answered counts for something. Other commands, %3F, a line break, request"
+        " smuggling and serialized objects go unnoticed. In a path or a query it"
+        " counts for something only if a"
+        " script's address (.php, .jsp, .cgi) answered successfully, or the server failed"
+        " (5xx); an attack on any other address, as most Java, Python and Node applications"
+        " have, is only noted."
+    ),
+    ("web.errors",): (
+        "20 or more from one network within five minutes: 5xx answers in the access logs"
+        " above, with their limits, or nginx's error-log lines about a backend (one it couldn't"
+        " reach, or that crashed or closed the connection). The two"
+        " don't add up: the error log counts only for a network with no 5xx answer. Errors an application writes only"
+        " to its own log don't count."
+    ),
+    ("web.error",): (
+        "nginx's, Apache's and PHP-FPM's error logs, read without the owner having to share"
+        " anything. They hold what PHP applications write there and nginx's errors about"
+        " a backend (unreachable, crashed, or closing the connection), but not a Java or other application server's own log."
+    ),
+    ("files.web", "web_files"): (
+        "only scripts and programs inside web roots: the folders the owner named, or else"
+        " /var/www, /srv/www, /srv/http and /usr/share/nginx/html. Tomcat's webapps and"
+        " other application folders aren't among them unless the owner named them. There, a"
+        " script in an upload, media, image, cache or tmp folder, one with a double extension"
+        " (shell.php.jpg) and a compiled program show at once; files.web shows a script"
+        " anywhere else only if it is new or changed since an earlier reading of the same"
+        " server. web_files lists every script there each time, so a pack can look for one"
+        " whose name or path the sources give."
+    ),
+    ("web.new_script_hit",): (
+        "only for a script in one of those web roots, new since an earlier reading."
+    ),
+    ("process.reverse_shell",): (
+        "any account's, whatever started it, but only while it runs, and only if the shell"
+        " itself holds the network socket. One a program feeds through pipes, as a Java"
+        " program may, isn't seen."
+    ),
+    ("process.executable",): ("any account's, whatever started it, but only while it runs."),
+    ("files.scratch",): (
+        "any account's files, but only those still there, and only compiled programs and"
+        " scripts that begin with #!. It doesn't report a .jar, a .class, an archive or a PHP"
+        " file without #!, but unusual_files lists every file still in /tmp, /var/tmp and"
+        " /dev/shm by name, so a pack can look for one whose name the sources give."
+    ),
+    ("net.peer", "net.metadata", "peers"): (
+        "only connections open at the moment the server is read, so a short one is almost"
+        " always missed. net.peer also needs an earlier reading to compare with."
+    ),
+}
 
 # C.1: each check's bands, its lowest and highest, as the checker's docs/checks.md
 # gives them at the pinned commit: its Band column and the bands its What column
