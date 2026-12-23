@@ -7,7 +7,8 @@ a suggestion is shown beside the box, never put in it, and never approves or rej
 One request, no second try, no tools, only when the button is pressed. It is sent the
 fetched sources a draft would start from: the vendors' own records, and the linked
 pages of B.1's five kinds. Every sign must name something the checker has (a built-in
-check, an event type or a snapshot section) or it isn't shown as one; a sign the AI
+check, an event type or a snapshot section) or it isn't shown as one. The answer leads
+with a chance, from which the verdict (yes, no or unsure) is worked out here; a sign the AI
 says a source gives must quote it, and the quote is looked up. Spending counts against
 the drafter's one plan cap (D6), with a smaller cap of its own on each request.
 """
@@ -19,7 +20,7 @@ import html
 import json
 import re
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -34,6 +35,7 @@ MAX_TOKENS = 6_000  # output, thinking included
 CAP = 0.30  # $ a suggestion, at its worst (John, 2026-12-23)
 MAX_SIGNS = 8
 MIN_QUOTE = 12  # characters: a shorter "quote" is a word any source holds
+YES, NO = 70, 30  # a chance at or past these reads "Likely yes" or "Likely no"
 STRENGTHS = ("specific", "general", "weak")
 
 SCHEMA = {
@@ -53,10 +55,13 @@ SCHEMA = {
                 "additionalProperties": False,
             },
         },
+        "chance": {"type": "integer"},
+        "reason": {"type": "string"},
+        "leaves": {"type": "string"},
         "why": {"type": "string"},
         "unknowns": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["signs", "why", "unknowns"],
+    "required": ["signs", "chance", "reason", "leaves", "why", "unknowns"],
     "additionalProperties": False,
 }
 
@@ -89,6 +94,15 @@ Rules:
     burst of errors).
   - quote: if a source says the attack leaves this, the source's own words, copied
     exactly, one short passage. Otherwise "": it is your inference, which is fine.
+- chance: 0 to 100, your estimate of how likely a successful attack, as the sources
+  describe it, is to leave at least one of those signs in a form that tells the server
+  apart from a healthy one. Weak signs alone keep it low, and so does a flaw whose
+  harm lands elsewhere. Use the whole range; near 50 only if the sources leave it open.
+- reason: the one thing that decides it, for someone who reads nothing else: at most 15
+  words, a plain phrase, no ids ("leaves an uploaded script and a shell started by the
+  web server"; "request smuggling leaves nothing apart from normal traffic").
+- leaves: one line, at most 300 characters, naming the strongest of the signs you
+  listed and only those, for the person to edit into their own answer. "" if none.
 - why: two to four sentences on how you got there: what the attacker gains, what that
   leaves or doesn't, and what it leaves only where the tool can't look (another
   machine, a browser, an application's own database).
@@ -167,6 +181,9 @@ def read(text: str, found: list[Source]) -> dict | None:
         why = _line(answer["why"], 1500)
         if not isinstance(signs, list) or not isinstance(unknowns, list) or not why:
             return None
+        chance, reason = answer["chance"], _line(answer["reason"], 160)
+        if type(chance) is not int or not 0 <= chance <= 100 or not reason:
+            return None
         said = [(s.name, _flat(s.said)) for s in found]
         shown, dropped = [], 0
         for item in signs:
@@ -189,7 +206,19 @@ def read(text: str, found: list[Source]) -> dict | None:
                     "source": _line(by[0], 200) if by else "",
                 }
             )
+        verdict = "yes" if chance >= YES else "no" if chance <= NO else "unsure"
+        if verdict == "yes" and all(s["strength"] == "weak" for s in shown):
+            verdict = "unsure"  # a yes has a sign to show for it, and not only weak ones
+        if dropped and not shown:
+            verdict = "unsure"
+            reason = "the AI named signs, but none the checker has"
         return {
+            "verdict": verdict,
+            "chance": chance,
+            "reason": reason,
+            # Offered for the person's box only with a yes, and only when every sign it
+            # could speak of is one the checker has.
+            "leaves": _line(answer["leaves"], 500) if verdict == "yes" and not dropped else "",
             "signs": shown[:MAX_SIGNS],
             "dropped": dropped,
             "over": max(0, len(shown) - MAX_SIGNS),
@@ -230,9 +259,32 @@ def last(store: Store, cves: list[str], *, usable: bool = False) -> Suggestion |
     ).fetchone()
     if row is None:
         return None
-    shown = json.loads(row["shown"]) if row["shown"] else None
     return Suggestion(row["id"], row["sent_at"], row["model"], row["cost"],
-                      row["stop_reason"] or "?", shown)  # fmt: skip
+                      row["stop_reason"] or "?", _shown(row["shown"]))  # fmt: skip
+
+
+def _shown(text: str | None) -> dict | None:
+    """What was kept to show. The first answers (2026-12-23) had no verdict."""
+    if not text:
+        return None
+    return {"verdict": None, "chance": None, "reason": "", "leaves": "", **json.loads(text)}
+
+
+def said_before(store: Store, cves: Iterable[str], decided_at: str) -> dict | None:
+    """The answer with a verdict that a card showed when its threat was decided, to
+    learn how far the AI's verdicts can be trusted."""
+    row = store.db.execute(
+        "SELECT shown FROM ai_suggestion WHERE cves = ? AND shown IS NOT NULL"
+        " AND sent_at < ? ORDER BY id DESC LIMIT 1",
+        (_key(list(cves)), decided_at),
+    ).fetchone()
+    shown = _shown(row["shown"]) if row else None
+    return shown if shown and shown["verdict"] else None
+
+
+def agreed(verdict: str, decision: str) -> bool | None:
+    """Whether a person's decision went the AI's way; None if it was unsure."""
+    return None if verdict == "unsure" else (verdict == "yes") == (decision == "approve")
 
 
 # asking

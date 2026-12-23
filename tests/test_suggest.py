@@ -3,6 +3,7 @@ server. Through the real SDK with a fake Messages API: nothing here spends anyth
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import sqlite3
 import threading
@@ -34,6 +35,9 @@ GOOD = {
             "quote": "A buffer  overflow in the Brotli decoder.",
         },
     ],
+    "chance": 80,
+    "reason": "leaves a shell started by the web server",
+    "leaves": "A shell or other program started by the web server's worker.",
     "why": "The flaw runs code in the web server.",
     "unknowns": ["No source describes an attack."],
 }
@@ -165,6 +169,9 @@ def test_a_200_that_isnt_the_apis_is_settled_and_said(seeded, kind, text):
 @pytest.mark.parametrize(
     "text",
     ["not json", "[]", "{}", '{"signs": [1], "why": "x", "unknowns": []}',
+     json.dumps({**GOOD, "why": ""}), json.dumps({**GOOD, "chance": 101}),
+     json.dumps({**GOOD, "chance": True}), json.dumps({**GOOD, "chance": "80"}),
+     json.dumps({**GOOD, "reason": " "}),
      '{"signs": [], "why": "", "unknowns": []}', '{"signs": {}, "why": "x", "unknowns": []}',
      '{"signs": [{"sign": "x", "seen_by": "kernel.segfault", "strength": [], "quote": ""}],'
      ' "why": "x", "unknowns": 3}'],
@@ -372,14 +379,19 @@ def test_signs_that_couldnt_be_used_dont_read_as_nothing_to_see(page):
     page.provider.replies = [_reply({**GOOD, "signs": signs})]
     _press(page)
     _, html = page.request("GET")
-    assert "No usable signs:" in html and "found nothing the checker" not in html
+    assert "Unsure, 80%:</strong> the AI named signs, but none the checker has" in html
+    assert (
+        "Use this" not in html
+        and "No usable signs:" in html
+        and "found nothing the checker" not in html
+    )
 
 
 def test_an_answer_about_a_decided_threat_shows_outside_its_fold(page):
     page.post(page.form())
     assert _press(page)[0].status == 303
     card = _card_html(page.request("GET")[1], PHP[0])
-    assert card.index("Suggested by the AI") < card.index("<summary>Decide again")
+    assert card.index("The AI's view") < card.index("<summary>Decide again")
 
 
 def test_the_page_waits_for_a_busy_store_and_passes_the_mark_on(page, monkeypatch):
@@ -418,8 +430,9 @@ def test_what_was_typed_is_kept(page):
 
 
 def test_nothing_the_checker_can_see_is_said(page):
-    page.provider.replies = [_reply({"signs": [], "why": "It is <b>browser</b> side.",
-                                     "unknowns": []})]  # fmt: skip
+    page.provider.replies = [
+        _reply({**GOOD, "signs": [], "chance": 5, "why": "It is <b>browser</b> side."})
+    ]
     _press(page)
     _, html = page.request("GET")
     assert "The AI found nothing the checker could see." in html
@@ -467,3 +480,117 @@ def test_without_a_key_there_is_no_button(page, monkeypatch):
     assert _press(page)[0].status == 503
     monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
     assert web._ai_client()().max_retries == 0
+
+
+# the verdict
+
+
+@pytest.mark.parametrize(
+    ("chance", "strengths", "verdict"),
+    [
+        (100, ["general"], "yes"),
+        (70, ["weak", "specific"], "yes"),
+        (69, ["specific"], "unsure"),
+        (31, ["general"], "unsure"),
+        (30, ["general"], "no"),
+        (0, [], "no"),
+        (90, ["weak"], "unsure"),  # a yes has more than weak signs to show for it
+        (90, [], "unsure"),
+    ],
+)
+def test_the_verdict_follows_the_chance_and_the_signs(chance, strengths, verdict):
+    signs = [{**GOOD["signs"][0], "strength": s} for s in strengths]
+    got = suggest.read(json.dumps({**GOOD, "chance": chance, "signs": signs}), [])
+    assert (got["verdict"], bool(got["leaves"])) == (verdict, verdict == "yes")
+
+
+def test_a_line_that_may_speak_of_a_sign_left_out_isnt_offered():
+    signs = [GOOD["signs"][0], {**GOOD["signs"][0], "seen_by": "web.telepathy"}]
+    got = suggest.read(json.dumps({**GOOD, "signs": signs}), [])
+    assert got["verdict"] == "yes" and got["leaves"] == ""
+
+
+def _use(page, **fields):
+    fields = {"after": "1", "reason": "", "leaves": "", **fields}
+    form = dict(urllib.parse.parse_qsl(page.form(**fields), keep_blank_values=True))
+    form.pop("verdict")
+    sent = {"Origin": page.origin, "Content-Type": "application/x-www-form-urlencoded"}
+    return page.request("POST", "/use", urllib.parse.urlencode(form), sent)
+
+
+LINE = "A shell or other program started by the web server&#39;s worker."
+
+
+def test_the_card_leads_with_one_line_and_folds_the_rest(page):
+    _press(page)
+    card = _card_html(page.request("GET")[1], PHP[0])
+    panel = card[card.index('class="suggested"') :]
+    top, rest = panel.split("<details>", 1)
+    assert "Likely yes, 80%:</strong> leaves a shell started by the web server" in top
+    assert "A shell started by the web server&#39;s worker." not in top
+    assert "A shell started by the web server&#39;s worker." in rest.split("</details>")[0]
+    assert 'form="f-t-cve-2026-109618" formaction="/use#t-cve-2026-109618"' in top
+    assert card.count('id="f-t-cve-2026-109618"') == 1
+
+
+def test_use_this_fills_the_box_and_nothing_else(page):
+    _press(page)
+    response, html = _use(page, reason="mine")
+    assert response.status == 200 and f">{LINE}</textarea>" in html and "mine</textarea>" in html
+    assert f">typed {LINE}</textarea>" in _use(page, leaves="typed")[1]
+    again = f"typed {GOOD['leaves']}"
+    assert f">typed {LINE}</textarea>" in _use(page, leaves=again)[1]
+    response, html = _use(page, leaves="x" * 490)
+    assert response.status == 400 and "x" * 490 + "</textarea>" in html and "shorten" in html
+    assert len(page.provider.sent) == 1
+    s = Store(page.site.store_path, read_only=True)
+    assert decisions.history(s) == []
+    s.close()
+
+
+def test_use_this_with_nothing_to_use_or_a_changed_threat_keeps_what_was_typed(page):
+    response, html = _use(page, leaves="typed")
+    assert response.status == 409 and "no line to use" in html and "typed</textarea>" in html
+    response, html = _use(page, families="ruby", signs="", leaves="typed")
+    assert response.status == 409 and "threat changed" in html and "typed</textarea>" in html
+    response, html = _use(page, cves="CVE-2026-1111", signs="", leaves="typed")
+    assert response.status == 409 and "what it would leave: typed" in html
+    assert _use(page, token="x")[0].status == 403  # noqa: S106 - a wrong one
+
+
+def test_an_answer_from_before_verdicts_still_shows(page):
+    _press(page)
+    s = Store(page.site.store_path)
+    old = {k: v for k, v in suggest.last(s, list(PHP)).shown.items()
+           if k not in ("verdict", "chance", "reason", "leaves")}  # fmt: skip
+    s.db.execute("UPDATE ai_suggestion SET shown = ?", (json.dumps(old),))
+    s.close()
+    page.post(page.form())
+    response, html = page.request("GET")
+    assert response.status == 200 and "No verdict: this answer is from before" in html
+    assert "A shell started by" in html and "Use this" not in html
+    assert "You went the AI" not in html
+
+
+def test_the_history_shows_what_the_ai_said_first_and_how_often_it_held(page):
+    now = [NOW]
+    page.site.now = lambda: now[0]
+    page.post(page.form(verdict="reject", reason="before asking"))
+    now[0] += dt.timedelta(minutes=1)
+    _press(page)
+    for verdict in ("approve", "reject"):
+        now[0] += dt.timedelta(minutes=1)
+        assert page.post(page.form(verdict=verdict))[0].status == 303
+    now[0] += dt.timedelta(minutes=1)
+    page.provider.replies = [_reply({**GOOD, "chance": 50})]
+    _press(page, after="1")  # a later answer doesn't change what was said before
+    _, html = page.request("GET")
+    history = html[html.index('id="history"') :]
+    assert "You went the AI's way in 1 of 2 decision(s)" in history
+    assert history.count("Likely yes, 80%") == 2 and "Unsure" not in history
+
+
+def test_an_unsure_verdict_isnt_counted_either_way():
+    assert suggest.agreed("unsure", "approve") is None
+    assert suggest.agreed("no", "reject") and suggest.agreed("yes", "approve")
+    assert not suggest.agreed("no", "approve") and not suggest.agreed("yes", "reject")

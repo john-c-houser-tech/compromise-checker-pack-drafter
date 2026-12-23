@@ -143,8 +143,9 @@ window, 30 days by default).
 
 "What would it leave on a server?" is the hardest question on the card, and it comes
 before any draft. **Suggest signs**, on the form, asks the AI that one question and
-shows the answer above the form: the signs, or that it found nothing the checker
-could see, and why. A failed later try never hides an answer already there.
+shows one line above the form: **Likely yes**, **Likely no** or **Unsure**, the chance,
+and the reason in a few words. The signs, the reasoning and what the sources leave open
+are folded under Details. A failed later try never hides an answer already there.
 The box stays the person's to fill, and a suggestion never approves or rejects.
 
 - **What is sent:** the vendors' own records for the card's CVEs and the pages they
@@ -155,6 +156,15 @@ The box stays the person's to fill, and a suggestion never approves or rejects.
   break-in that ran code, or shows on healthy servers too. A quote is looked up in the
   sources sent: found, it is shown with its source, for the person to judge whether it
   supports the sign; otherwise the sign reads as the AI's inference.
+- **The chance** is the AI's own estimate that an attack leaves signs the checker could
+  use, not a measured rate. 70% and up reads *Likely yes*, 30% and down *Likely no*. A
+  yes needs at least one sign that isn't weak, and an answer whose signs were all left
+  out reads *Unsure*, whatever the chance.
+- **Use this**, with a yes, puts the AI's one line in the box after anything typed
+  there, to edit. It records nothing and asks nothing.
+- **How far to trust it:** the Decisions table shows what the AI said before each
+  decision (the last verdict for exactly those CVEs), and counts how often the person
+  went its way where it said yes or no.
 - **Cost:** one request, no second try, to the drafts' model, at most $0.30 at its
   worst. It counts in the same $10 plan cap and stops at the same $5 mark as drafts
   ([draft.md](draft.md), Spending); `drafter web --past-tell-mark` goes on past the

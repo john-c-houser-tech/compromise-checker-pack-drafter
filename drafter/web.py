@@ -277,7 +277,12 @@ def view(site: Site, store: Store) -> dict:
                 ),
             }
         )
+    said = {d.id: suggest.said_before(store, d.cves, d.decided_at) for d in decided}
+    went = [suggest.agreed(said[d.id]["verdict"], d.verdict) for d in decided if said[d.id]]
     return {
+        "said": said,
+        "agreed": went.count(True),
+        "judged": len(went) - went.count(None),
         "since": since[:10],
         "days": site.days,
         "notes": needing_a_look(store, now),
@@ -514,7 +519,7 @@ class Handler(BaseHTTPRequestHandler):
         # Read before any refusal, so the connection is left clean for Caddy.
         raw = self.rfile.read(length)
         path = urllib.parse.urlsplit(self.path).path
-        if path not in ("/decide", "/source", "/suggest"):
+        if path not in ("/decide", "/source", "/suggest", "/use"):
             self._text(HTTPStatus.NOT_FOUND, "not here")
             return
         why = self._refuse()
@@ -546,9 +551,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._source(fields)
             return
-        # Suggest signs is a button on the decide form: the same fields, but no verdict.
+        # Suggest signs and Use this are buttons on the decide form: the same fields, but
+        # no verdict.
         needed = {"token", "kind", "cves", "families", "signs", "reason", "leaves"}
-        needed.add("after" if path == "/suggest" else "verdict")
+        needed.add("verdict" if path == "/decide" else "after")
         if set(fields) != set(form) or not needed <= set(fields):
             self._text(HTTPStatus.BAD_REQUEST, "the form is missing a field")
             return
@@ -561,6 +567,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/suggest":
             _suggest_post(self, fields)
+            return
+        if path == "/use":
+            _use_post(self, fields)
             return
         self._decide(fields)
 
@@ -792,6 +801,50 @@ def _suggest_post(handler: Handler, fields: dict[str, str]) -> None:
         handler._html(status, page(site, view(site, store), error=trouble, kept=kept))
     except sqlite3.Error as exc:
         handler._text(HTTPStatus.SERVICE_UNAVAILABLE, f"the store is busy; try again: {exc}")
+    finally:
+        store.close()
+
+
+def _use_post(handler: Handler, fields: dict[str, str]) -> None:
+    """Put the AI's line in the "What would it leave" box, for the person to edit.
+    Nothing is recorded, and nothing is sent anywhere."""
+    site = handler.site
+    try:
+        store = Store(site.store_path, read_only=True)
+    except (StoreError, sqlite3.Error) as exc:
+        handler._text(HTTPStatus.SERVICE_UNAVAILABLE, _unreadable(exc))
+        return
+    try:
+        data = view(site, store)
+        cves = [c for c in fields["cves"].split(",") if c]
+        families = [f for f in fields["families"].split(",") if f]
+        kept = {"anchor": nearest(data["shown"], cves), "reason": fields["reason"],
+                "leaves": fields["leaves"]}  # fmt: skip
+        threat = find(data["shown"], fields["kind"], cves, families, fields["signs"])
+        found = suggest.last(store, cves, usable=True) if threat else None
+        status, error = HTTPStatus.OK, None
+        if threat is None:
+            status, error = HTTPStatus.CONFLICT, "That threat changed since the page loaded."
+        elif found is None or not found.shown["leaves"]:
+            status, error = HTTPStatus.CONFLICT, "There is no line to use any more."
+        else:
+            # After what is typed already, never over it; once, however often it is pressed.
+            typed, line = fields["leaves"].strip(), found.shown["leaves"]
+            both = typed if line in typed else f"{typed} {line}".strip()
+            if len(both) > decisions.MAX_LEAVES:
+                status = HTTPStatus.BAD_REQUEST
+                error = "The AI's line doesn't fit after what you wrote: shorten that first."
+            else:
+                kept["leaves"] = both
+        if error and kept["anchor"]:
+            kept["note"] = error
+            if kept["anchor"] == "t-" + min(cves).lower():
+                error = None
+        elif error:
+            error += " As for what you wrote: " + _typed(fields)
+        handler._html(status, page(site, data, error=error, kept=kept))
+    except sqlite3.Error as exc:
+        handler._text(HTTPStatus.SERVICE_UNAVAILABLE, f"the store can't be read now: {exc}")
     finally:
         store.close()
 
