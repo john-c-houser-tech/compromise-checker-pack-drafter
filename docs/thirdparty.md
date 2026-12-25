@@ -107,10 +107,19 @@ version that fixed them, and where that is said:
         --arch php,php-fpm,php-cgi=8.5.12 https://www.php.net/ChangeLog-8.php
 
 `--arch` can be repeated for packages with another version, and works for a threat
-with no watched product too. The proposal is the first build whose version reaches
-upstream's, as pacman orders them, where every later build's does as well (a version
-from before an epoch can compare above the fix and hold none). Packages first fixed
-at different builds are proposed apart. One the archive doesn't have, or whose page
+with no watched product too. The run then says that Sury's and Remi's builds weren't
+read, and when the store has no NVD or CISA row for the CVE yet, that is a `[[gap]]`. The
+proposal is the first build whose version surely reaches upstream's, where every later
+build's does as well, back to the last change of epoch. Packages first fixed at
+different builds are proposed apart.
+
+pacman's own ordering can't decide this: it puts sudo `1.9.5` above upstream's
+`1.9.5p2`, which Arch writes `1.9.5.p2`. The drafter reads the two spellings alike,
+puts `rc`, `beta` and the like before the release, and takes a word it doesn't know as
+not reaching the fix. So in doubt the proposed build is a later one, or there is none,
+and a fixed host reads "vulnerable"; write the right build into `fixed` if you know it.
+
+A package the archive doesn't have, or whose page
 can't be read, is a `[[gap]]`. The date of the build and the three builds before it
 are in the evidence.
 
@@ -127,7 +136,9 @@ change, so it is checked twice.
 An Arch entry has no `versions` pattern. The checker holds it to Arch's own builds:
 on Omarchy, a package from Omarchy's repository, or one built on the machine, reads
 "can't judge" (Compromise Checker, `docs/packs.md`). An entry for Omarchy's builds is
-written by hand in the assembly file, with `repository = "omarchy"`.
+written by hand in the assembly file, with `repository = "omarchy"`. With no entry for
+Arch's own builds beside it, those would read "not affected", so `drafter pack write` asks for
+one.
 
 Checker 0.3.9 and earlier refuse a pack with an Arch entry, on every pull. `drafter pack
 write` says so: publish one only after a checker release that reads it.

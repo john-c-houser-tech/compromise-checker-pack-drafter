@@ -789,6 +789,14 @@ def _merge(draft: Draft) -> None:
             f"{', …' if len(patterns) > 2 else ''}): fixed {other.fixed} ({other.source})"
             f" and {e.fixed} ({e.source}); {advice}. The checker refuses both."
         )
+    archs = {n for e in kept if e.release == "arch" and not e.repository for n in e.binary_names}
+    omarchys = {n for e in kept if e.repository for n in e.binary_names}
+    for name in sorted(omarchys - archs):
+        draft.conflicts.append(
+            f"arch {name}: only Omarchy's builds of it have an entry, so Arch's own read not"
+            " affected, however old. Add Arch's (`drafter propose --arch`), or accept this if"
+            " the threat isn't in them"
+        )
     if len(kept) > MAX_ENTRIES:
         draft.conflicts.append(
             f"{len(kept)} entries: the checker takes at most {MAX_ENTRIES}; narrow the filter"
@@ -868,17 +876,17 @@ def render_report(draft: Draft) -> str:
         for release in sorted(draft.filtered_out):
             lines.append(f"  {release}: {', '.join(sorted(draft.filtered_out[release]))}")
     lines.append("Not covered here:")
-    if any(e.origin in ("sury", "remi") for e in draft.entries) or draft.unconfirmed:
+    repositories = any(e.origin in ("sury", "remi") for e in draft.entries)
+    if repositories or draft.unconfirmed:
         lines.append(
-            f"  {draft.unconfirmed} third-party proposal(s) not confirmed: their builds read"
-            " can't judge"
+            f"  {draft.unconfirmed} proposal(s) not confirmed: their builds read can't judge"
         )
-    else:
+    if not repositories:
         lines.append(
             "  third-party repositories (Sury, Remi): `drafter propose` proposes them for a"
             " person to confirm"
         )
-    if not any(e.release == "arch" for e in draft.entries):
+    if not any(e.release == "arch" and not e.repository for e in draft.entries):
         lines.append(
             "  Arch and Omarchy: `drafter propose --arch` proposes Arch's builds for a person to"
             " confirm"

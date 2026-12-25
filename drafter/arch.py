@@ -25,7 +25,7 @@ import urllib.parse
 from dataclasses import dataclass
 
 from drafter.checkerformat.format import PACMAN_VERSION
-from drafter.checkerformat.versions import VersionError, alpm_vercmp, pacman_compare
+from drafter.checkerformat.versions import VersionError, pacman_compare
 from drafter.feeds import Context, FeedError
 from drafter.fill import _PACKAGE, _URL
 from drafter.http import FetchError
@@ -34,6 +34,7 @@ ARCHIVE = "https://archive.archlinux.org/packages/"
 HISTORY = "https://archlinux.org/packages/?name={name}"  # links to the package's commits
 RELEASE = "arch"
 MAX_LISTING = 16 * 1024 * 1024
+MAX_NAME = 70  # a proposal's key holds it
 MAX_NAMES = 50  # an entry's, in the checker's format
 # Upstream's version, as pacman would write it: no epoch, no release.
 UPSTREAM = re.compile(r"[0-9][A-Za-z0-9.+_~]{0,59}")
@@ -79,7 +80,7 @@ def read_asked(pairs: list[list[str]] | None) -> list[Asked]:
     for what, source in pairs or []:
         listed, sep, upstream = what.rpartition("=")
         names = tuple(dict.fromkeys(n.strip() for n in listed.split(",")))
-        if not sep or not all(_PACKAGE.fullmatch(n) for n in names):
+        if not sep or not all(_PACKAGE.fullmatch(n) and len(n) <= MAX_NAME for n in names):
             raise ArchError(f"--arch is NAMES=VERSION, like php,php-fpm=8.5.12: {what[:100]!r}")
         if len(names) > MAX_NAMES:
             raise ArchError(f"--arch takes at most {MAX_NAMES} packages at a time")
@@ -121,36 +122,101 @@ def parse_listing(text: str, name: str) -> list[Build]:
     return [Build(version, found[version]) for version in ordered]
 
 
+# Words in a version. Before the release they are added to (8.5.13rc1), or after it (1.9.5p2,
+# 6.19.12.arch1, 10.0.10.sdk110); any other word is neither for certain.
+_BEFORE = {"dev": 0, "pre": 0, "preview": 0, "a": 1, "alpha": 1, "b": 2, "beta": 2, "rc": 3}
+_AFTER = frozenset(
+    {"p", "pl", "patch", "r", "rev", "sdk", "arch", "sp", "post", "stable", "final", "ga", "lts"}
+)
+
+
+def _parts(version: str) -> list[int | str]:
+    """1.9.5p2 and Arch's 1.9.5.p2 alike: [1, 9, 5, "p", 2]."""
+    found = re.findall(r"[0-9]+|[a-z]+", version.lower())
+    return [int(x) if x[0].isdigit() else x for x in found]
+
+
+def _added(parts: list[int | str]) -> int | None:
+    """What these parts, added to a version, make of it: 1 a later one, -1 an earlier one, 0
+    the same, None not known."""
+    if not any(parts):
+        return 0  # nothing, or zeros: 8.5 and 8.5.0
+    word = next(x for x in parts if x != 0)
+    if isinstance(word, int):
+        return 1
+    numbered = parts[parts.index(word) + 1 :] != []
+    if len(word) == 1 and not numbered:
+        return 1  # OpenSSL's 1.1.1w
+    if word in _BEFORE:
+        return -1
+    return 1 if word in _AFTER else None
+
+
+def reaches(version: str, upstream: str) -> bool:
+    """Whether a build's version is surely upstream's or a later one. pacman's own ordering
+    can't say: it puts 1.9.5 and 1.9.5.p1 above 1.9.5p2, which Arch writes 1.9.5.p2. In doubt
+    it isn't, so a fix is proposed too late (a fixed host reads vulnerable), never too early."""
+    ours, theirs = _parts(version), _parts(upstream)
+    for n, (one, two) in enumerate(zip(ours, theirs, strict=False)):
+        if one == two:
+            continue
+        if isinstance(one, int) and isinstance(two, int):
+            return one > two
+        if isinstance(one, str) and isinstance(two, str):
+            if len(one) == len(two) == 1 and n + 1 == len(ours) and n + 1 == len(theirs):
+                return one > two  # 1.1.1w after 1.1.1m
+            return one in _BEFORE and two in _BEFORE and _BEFORE[one] > _BEFORE[two]
+        # A number against a word: 8.5.13.1 against 8.5.13rc1 is later, any other isn't known.
+        return isinstance(one, int) and _added(theirs[n:]) == -1
+    if len(ours) >= len(theirs):
+        return _added(ours[len(theirs) :]) in (0, 1)
+    return _added(theirs[len(ours) :]) in (0, -1)
+
+
+def _epoch(version: str) -> str:
+    return version.partition(":")[0].lstrip("0") if ":" in version else ""
+
+
 def first_fixed(builds: list[Build], upstream: str) -> int | None:
-    """The first build that has the fix, by its place in the list: at or above upstream's
-    version, as every later one is. (A version from before an epoch, 20230101 before
-    1:8.5.12, can compare above it and hold no fix.)"""
+    """The first build that has the fix, by its place in the list: one that reaches upstream's
+    version, as every later one does, with the epoch Arch uses now. (An epoch starts the
+    numbering again: 20230101 before 1:8.5.12 reaches 8.5.13 and holds no fix.)"""
     first = None
     for n in range(len(builds) - 1, -1, -1):
-        if alpm_vercmp(builds[n].upstream, upstream) < 0:
+        if _epoch(builds[n].version) != _epoch(builds[-1].version):
+            break
+        if not reaches(builds[n].upstream, upstream):
             break
         first = n
     return first
 
 
-def _evidence(name: str, builds: list[Build], at: int | None, asked: Asked) -> list[str]:
-    said = f"upstream fixed it in {asked.upstream}: {asked.source}"
+def _evidence(builds: list[Build], at: int | None, asked: Asked) -> list[str]:
     if at is None:
         newest = builds[-1]
-        return [said, f"{newest.version}, uploaded {newest.day}, is Arch's newest, and before it"]
+        return [f"{newest.version}, uploaded {newest.day}, is Arch's newest: not surely the fix"]
     build = builds[at]
-    lines = [said, f"fix: {build.version}, uploaded {build.day}"]
-    if build.upstream != asked.upstream:
+    lines = [f"fix: {build.version}, uploaded {build.day}"]
+    if _parts(build.upstream) != _parts(asked.upstream):
         lines.append(f"its version isn't {asked.upstream} itself: check that it holds the fix")
     before = builds[max(0, at - 3) : at]
     if before:
         lines.append(
             "the builds before it: "
             + ", ".join(f"{b.version} ({b.day})" for b in reversed(before))
-            + ". If one was patched for this, write its version into fixed: its commit says why"
-            f" it was built ({HISTORY.format(name=urllib.parse.quote(name))}, Source Files)"
+            + ". If one was patched for this, write its version into fixed"
         )
     return lines
+
+
+def _together(asked: Asked, names: list[str], evidence: dict[str, list[str]]) -> list[str]:
+    """A proposal's evidence: its first package's, and what differs for each other one."""
+    first = names[0]
+    lines = [f"upstream fixed it in {asked.upstream}: {asked.source}", *evidence[first]]
+    for name in names[1:]:
+        lines += [f"{name}: {line}" for line in evidence[name] if line not in evidence[first]]
+    link = HISTORY.format(name=urllib.parse.quote(first))
+    return [*lines, f"why each build was made is in its commit: {link}, Source Files"]
 
 
 def proposals(ctx: Context, wanted: list[Asked], report: list) -> list:
@@ -161,7 +227,7 @@ def proposals(ctx: Context, wanted: list[Asked], report: list) -> list:
     out = []
     for asked in wanted:
         groups: dict[str | None, list[str]] = {}
-        evidence: dict[str | None, list[str]] = {}
+        evidence: dict[str, list[str]] = {}
         for name in asked.names:
             try:
                 answer, _ = ctx.fetch("arch-archive", listing_url(name), max_bytes=MAX_LISTING)
@@ -177,7 +243,7 @@ def proposals(ctx: Context, wanted: list[Asked], report: list) -> list:
             at = first_fixed(builds, asked.upstream)
             fixed = builds[at].version if at is not None else None
             groups.setdefault(fixed, []).append(name)
-            evidence.setdefault(fixed, _evidence(name, builds, at, asked))
+            evidence[name] = _evidence(builds, at, asked)
         for fixed, names in groups.items():
             out.append(
                 Proposal(
@@ -188,11 +254,12 @@ def proposals(ctx: Context, wanted: list[Asked], report: list) -> list:
                     versions="",
                     fixed=fixed,
                     source=listing_url(names[0]),
-                    evidence=evidence[fixed],
+                    evidence=_together(asked, names, evidence),
                     note=(
-                        f"the first Arch build with upstream {asked.upstream}, by its version"
+                        f"the first Arch build to reach upstream {asked.upstream}, by its version"
                         if fixed
-                        else f"no Arch build with upstream {asked.upstream} yet. Confirm only if"
+                        else f"no Arch build surely reaches upstream {asked.upstream} yet. If one"
+                        " does, write its version into fixed. Confirm with none only if"
                         " Arch's build is affected (every build then reads vulnerable);"
                         " unconfirmed, it reads can't judge"
                     ),

@@ -786,7 +786,9 @@ def _check(item: dict) -> tuple[str, str, list[str], str, str, str]:
         # to Arch's own builds. The key's package is still one of the entry's.
         branch, number = shape.group(2), None
         ok = versions == "" and branch in names
-        home = arch.ARCHIVE
+        home = arch.listing_url(branch)
+        if source != home:
+            raise ThirdPartyError(f"{key}: source is {home}")
     else:
         branch = number = shape.group(3)
         ok = versions == f"{branch}.*remi*"
@@ -955,6 +957,12 @@ def _against_run(store, run, token, present, gap_keys: set[str], cves) -> list[s
                 f"{_clean(key, 60)}: binaries proposed in run {run} are gone from the file"
                 f" ({gone}); a host with one reads not affected"
             )
+        if added := sorted(set(here_names) - set(names)):
+            problems.append(
+                f"{_clean(key, 60)}: binaries added by hand to run {run}'s proposal"
+                f" ({', '.join(added)[:120]}). Check that its fix is theirs: judged against"
+                " another package's, a vulnerable one can read fixed"
+            )
         if (here_fixed or None) != fixed:
             problems.append(
                 f"{_clean(key, 60)}: fixed edited by hand, from {fixed or 'none'} to"
@@ -989,6 +997,14 @@ def propose(
         )
     wanted = set(cves)
     report, proposals = [], []
+    if not chosen:
+        unread = "no watched product known, so Sury's and Remi's builds weren't read"
+        if unknown := unknown_cves(ctx, cves):
+            # Not told yet, rather than none: fill asks a person.
+            why = f"no NVD or CISA row yet for {', '.join(unknown)}: {unread}"
+            report.append(Gap("watched products", why))
+        else:
+            report.append(unread)
     for repo in chosen:
         fixed_upstream: dict[str, str] = {}
         if repo.sury:
@@ -1035,6 +1051,19 @@ def unknown_cves(ctx: Context, cves: list[str]) -> list[str]:
         if not nvd and not kev:
             out.append(cve)
     return out
+
+
+def reads_repositories(text: str) -> bool:
+    """Whether a proposals file came from a run that read Sury or Remi: it has a proposal or a
+    gap of theirs. One for Arch's packages alone says nothing of a threat's other builds."""
+    data = tomllib.loads(text)
+    items = [
+        item
+        for table in ("proposal", "gap")
+        for item in (data.get(table) if isinstance(data.get(table), list) else [])
+        if isinstance(item, dict)
+    ]
+    return any(str(item.get("key")).startswith(("sury ", "remi ")) for item in items)
 
 
 def has_repositories(ctx: Context, cves: list[str]) -> list[str]:

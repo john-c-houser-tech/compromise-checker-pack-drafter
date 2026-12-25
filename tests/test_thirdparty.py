@@ -376,7 +376,7 @@ def test_a_confirmed_entry_reaches_the_draft(ctx, fetcher, store):
     assert [e.origin for e in draft.entries] == ["sury"]
     yaml_text = fill.render_yaml(draft)
     assert "Sury's PPA, confirmed by a person" in yaml_text
-    assert "0 third-party proposal(s) not confirmed" in fill.render_report(draft)
+    assert "0 proposal(s) not confirmed" in fill.render_report(draft)
 
 
 def test_the_watch_list_names_its_repositories():

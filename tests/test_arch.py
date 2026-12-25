@@ -46,6 +46,12 @@ def archive(fetcher):
     return fetcher
 
 
+@pytest.fixture(autouse=True)
+def known(monkeypatch):
+    """The store has the CVE, and it touches no watched product."""
+    monkeypatch.setattr(tp, "unknown_cves", lambda ctx, cves: [])
+
+
 def propose(ctx, wanted):
     return tp.propose(ctx, CVES, [], None, wanted)
 
@@ -67,7 +73,7 @@ def test_no_build_with_the_fix_yet(ctx, archive):
     assert found.fixed is None and "8.5.14-1, uploaded 2026-12-17, is Arch's newest" in " ".join(
         found.evidence
     )
-    assert "Confirm only if" in found.note
+    assert "Confirm with none only if" in found.note
 
 
 def test_a_version_from_before_an_epoch_is_not_the_fix(ctx, fetcher):
@@ -80,10 +86,85 @@ def test_a_version_from_before_an_epoch_is_not_the_fix(ctx, fetcher):
     assert any("isn't 8.5.13 itself" in line for line in found.evidence)
 
 
+def test_a_version_from_before_the_epoch_isnt_the_fix_with_no_older_build_between(ctx, fetcher):
+    fetcher.add(arch.listing_url("x"), ok(page(
+        "x", ("20240101-1", "01-Jan-2024"), ("1:8.5.13-1", "21-Oct-2026"),
+        ("1:8.5.14-1", "17-Dec-2026"),
+    )))  # fmt: skip
+    [found], _, _ = propose(ctx, asked("x"))
+    assert found.fixed == "1:8.5.13-1"
+
+
+def first(upstream, *versions):
+    builds = [arch.Build(f"{v}-1", "2026-10-01") for v in versions]
+    at = arch.first_fixed(builds, upstream)
+    return None if at is None else builds[at].upstream
+
+
+def test_arch_s_spelling_of_a_letter_in_the_version():
+    # Real listings: pacman puts 1.9.5 and 1.9.5.p1 above upstream's 1.9.5p2.
+    sudo = ("1.9.4.p2", "1.9.5", "1.9.5.p1", "1.9.5.p2", "1.9.6", "1.9.16", "1.9.16.p2")
+    assert first("1.9.5p2", *sudo) == first("1.9.5.p2", *sudo) == "1.9.5.p2"
+    assert first("1.9.16p2", *sudo) == "1.9.16.p2" and first("1.9.17p1", *sudo) is None
+    openssl = ("1.1.1.m", "1.1.1.q", "1.1.1.w")
+    assert first("1.1.1w", *openssl) == "1.1.1.w" and first("1.1.1", *openssl) == "1.1.1.m"
+    assert first("9.8p1", "9.7p1", "9.8p1", "9.9p1") == "9.8p1"
+
+
+@pytest.mark.parametrize(
+    "version, upstream, expected",
+    [
+        ("8.5.13", "8.5.13", True), ("8.5.13.0", "8.5.13", True), ("8.5", "8.5.0", True),
+        ("8.5.13+r2", "8.5.13", True), ("8.10", "8.9", True), ("6.19.12.arch1", "6.19.12", True),
+        ("10.0.10.sdk110", "10.0.10", True), ("8.5.13", "8.5.13rc1", True),
+        ("8.5.13.1", "8.5.13rc1", True), ("1.0rc1", "1.0beta2", True),
+        ("8.5.12", "8.5.13", False), ("8.5.13rc1", "8.5.13", False),
+        ("8.5.13.rc1", "8.5.13", False), ("8.5.13_beta1", "8.5.13", False),
+        ("8.5.13.RC1", "8.5.13", False), ("8.5.13~dev", "8.5.13", False),
+        ("1.0beta2", "1.0rc1", False), ("1.0", "1.0.1", False), ("1.2.r5.gabc", "1.2.3", False),
+        # Not known: taken as not reaching it.
+        ("8.5.13.git20260101", "8.5.13", False), ("1.0p1", "1.0rc1", False),
+    ],
+)  # fmt: skip
+def test_in_doubt_a_version_doesnt_reach_the_fix(version, upstream, expected):
+    assert arch.reaches(version, upstream) is expected
+
+
 def test_a_pre_release_is_before_the_release():
-    builds = [arch.Build(v, "2026-10-01") for v in ("8.5.12-1", "8.5.13rc1-1", "8.5.13-1")]
-    assert arch.first_fixed(builds, "8.5.13") == 2
-    assert arch.first_fixed(builds, "8.5.14") is None and arch.first_fixed(builds, "8.0") == 0
+    assert first("8.5.13", "8.5.12", "8.5.13rc1", "8.5.13", "8.5.14") == "8.5.13"
+    # pacman puts 8.5.13.rc1 after 8.5.13, so only what follows it is surely fixed.
+    assert first("8.5.13", "8.5.12", "8.5.13", "8.5.13.rc1", "8.5.14") == "8.5.14"
+    assert first("8.0", "8.5.12", "8.5.13") == "8.5.12"
+
+
+def test_each_package_s_own_builds_are_in_the_evidence(ctx, fetcher):
+    fetcher.add(arch.listing_url("a"), ok(page("a", *PHP[:3], PHP[4])))
+    fetcher.add(arch.listing_url("b"), ok(page("b", *PHP[:5])))
+    [found], _, _ = propose(ctx, asked("a,b"))
+    text = "\n".join(found.evidence)
+    assert found.binary_names == ["a", "b"] and "b: the builds before it: 8.5.12-2" in text
+    assert text.count("fix: 8.5.13-1") == 1  # the same for both: said once
+
+
+def test_a_cve_not_read_yet_is_a_gap_for_sury_and_remi(ctx, archive, store, monkeypatch):
+    monkeypatch.setattr(tp, "unknown_cves", lambda ctx, cves: cves)
+    found, _, gaps = propose(ctx, asked())
+    assert [g.key for g in gaps] == ["watched products"] and "Sury's and Remi's" in gaps[0].reason
+    run = tp.record_run(store, CVES, found, gaps, "2026-12-25T00:00:00+00:00")
+    text = tp.render(found, CVES, gaps, run)
+    assert not tp.reads_repositories(text)
+    _, _, problems = tp.confirmed_entries(text, CVES, store)
+    assert any("CVE-2026-109618" in p for p in problems)
+
+
+def test_a_name_added_by_hand_is_named(ctx, archive, store):
+    found, _, _ = propose(ctx, asked())
+    run = tp.record_run(store, CVES, found, [], "2026-12-25T00:00:00+00:00")
+    text = tp.render(found, CVES, [], run).replace("confirm = false", "confirm = true")
+    assert tp.confirmed_entries(text, CVES, store)[2] == []
+    text = text.replace('["php-fpm"]', '["chromium", "php-fpm"]')
+    [problem] = tp.confirmed_entries(text, CVES, store)[2]
+    assert "added by hand" in problem and "chromium" in problem
 
 
 def test_only_the_package_s_own_x86_64_builds_are_read():
@@ -152,6 +233,7 @@ def test_a_confirmed_proposal_is_an_entry_the_checker_reads(ctx, archive):
         ('release = "arch"', 'release = "rhel:9"'),
         ('release = "arch"', 'release = "ubuntu:24.04"'),
         ('source = "https://archive.archlinux.org', 'source = "https://example.org'),
+        ("packages/p/php-fpm/", "packages/x/xz/"),
         ('binary_names = ["php-fpm"]', 'binary_names = ["openssl"]'),
         ('repository = "arch"', 'repository = "remi"'),
         ('repository = "arch"', 'repository = ["arch"]'),
@@ -175,7 +257,7 @@ def test_an_edit_the_drafter_wouldnt_write_is_refused(ctx, archive, old, new):
         ("php-fpm", SAID), ("=8.5.13", SAID), ("php,,x=8.5.13", SAID), ("php fpm=8.5.13", SAID),
         ("php=8.5.13-1", SAID), ("php=1:8.5.13", SAID), ("php=", SAID), ("php=v8.5", SAID),
         ("../x=8.5.13", SAID), ("php=8.5.13", "http://php.net/"), ("php=8.5.13", "8.5.13"),
-        (",".join(f"p{n}" for n in range(51)) + "=1.0", SAID),
+        (",".join(f"p{n}" for n in range(51)) + "=1.0", SAID), ("p" * 71 + "=1.0", SAID),
     ],
 )  # fmt: skip
 def test_what_a_person_types_is_checked(what, source):
@@ -210,3 +292,13 @@ def test_arch_s_and_omarchy_s_entries_for_one_package_dont_clash():
     draft = fill.Draft(cves=CVES, binary_filter=[], entries=[one, same])
     fill._merge(draft)
     assert len(draft.conflicts) == 1  # two answers for one build
+
+
+def test_an_omarchy_entry_alone_asks_about_arch_s_builds():
+    theirs = fill.Entry("arch", ["php"], None, "8.5.13-1.1", "https://example.org/", "byhand",
+                        repository="omarchy")  # fmt: skip
+    draft = fill.Draft(cves=CVES, binary_filter=[], entries=[theirs])
+    fill._merge(draft)
+    [asked_about] = draft.conflicts
+    assert asked_about.startswith("arch php: only Omarchy's builds")
+    assert "Arch and Omarchy" in fill.render_report(draft)

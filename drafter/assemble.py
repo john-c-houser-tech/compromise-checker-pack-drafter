@@ -648,7 +648,9 @@ def _packages(
     fill._merge(filled)
     filled.conflicts = list(dict.fromkeys(filled.conflicts))  # each once
     if ctx is not None:
-        if not a.thirdparty:
+        if not a.thirdparty or not thirdparty.reads_repositories(
+            a.thirdparty.read_text(encoding="utf-8")
+        ):
             for cpe in thirdparty.has_repositories(ctx, reviewed.cves):
                 filled.conflicts.append(
                     f"{cpe} has third-party builds (thirdparty.toml): without a confirmed"
@@ -664,13 +666,21 @@ def _packages(
     return filled, replaced
 
 
+def _names(gap: str, line: str) -> bool:
+    """Whether an accepted gap is the start of this line, up to the end of a word: "arch php"
+    isn't the start of "arch php-fpm: …"."""
+    if not line.startswith(gap):
+        return False
+    return not (re.search(r"[\w+]\Z", gap) and re.match(r"[\w+]|[.-]\w", line[len(gap) :]))
+
+
 def _gaps(conflicts: list[str], accepted: list[tuple[str, str]]) -> tuple[list[str], list[str]]:
     """What the vendor data couldn't settle must each be accepted by name: one
     sentence for all of them would also cover new ones in a later version. An
     acceptance that matches no gap any more is refused, for the same reason.
     Returns (the gaps, each accepted one with its reason)."""
-    open_gaps = [c for c in conflicts if not any(c.startswith(g) for g, _ in accepted)]
-    stale = [g for g, _ in accepted if not any(c.startswith(g) for c in conflicts)]
+    open_gaps = [c for c in conflicts if not any(_names(g, c) for g, _ in accepted)]
+    stale = [g for g, _ in accepted if not any(_names(g, c) for c in conflicts)]
     if stale:
         raise AssembleError(
             "accepted gaps that aren't there any more (take them out of the assembly file):\n  "
@@ -682,9 +692,7 @@ def _gaps(conflicts: list[str], accepted: list[tuple[str, str]]) -> tuple[list[s
             " binary filter, packages_from) or accept it by name, with a reason"
             ' (accept = [{gap = "…", reason = "…"}]):\n  ' + "\n  ".join(open_gaps)
         )
-    settled = [
-        f"{c} (accepted: {next(r for g, r in accepted if c.startswith(g))})" for c in conflicts
-    ]
+    settled = [f"{c} (accepted: {next(r for g, r in accepted if _names(g, c))})" for c in conflicts]
     return conflicts, settled
 
 

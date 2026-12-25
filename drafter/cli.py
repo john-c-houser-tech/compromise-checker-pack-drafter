@@ -450,12 +450,14 @@ def _fill(ctx: Context, args) -> int:
                 " third-party build (thirdparty.toml) can't be told: check by hand, or fetch"
                 " the feeds first"
             )
-        if not args.thirdparty:
+        if not args.thirdparty or not thirdparty.reads_repositories(
+            args.thirdparty.read_text(encoding="utf-8")
+        ):
             for cpe in thirdparty.has_repositories(ctx, cves):
                 draft.conflicts.append(
                     f"{cpe} has third-party builds (thirdparty.toml): run `drafter propose` and"
-                    " pass --thirdparty. Until then they aren't named, and a host on one"
-                    " reads not affected"
+                    " pass its file, with theirs in it, as --thirdparty. Until then they aren't"
+                    " named, and a host on one reads not affected"
                 )
     except (fill.FillError, thirdparty.ThirdPartyError) as exc:
         print(safe(exc), file=sys.stderr)
