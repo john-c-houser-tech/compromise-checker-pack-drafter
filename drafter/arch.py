@@ -173,6 +173,24 @@ def reaches(version: str, upstream: str) -> bool:
     return _added(theirs[len(ours) :]) in (0, -1)
 
 
+def same_line(version: str, upstream: str) -> bool:
+    """Whether a build is on the release line upstream's version is: the numbers before its
+    last one, 8.5 for 8.5.12 and 1.1 for 1.1.1w. On another line a higher version can still
+    lack the fix: PHP2Shell was fixed in PHP 8.4.27 and in 8.5.12, and 8.5.0 is above 8.4.27."""
+
+    def numbers(text: str) -> list[int]:
+        out = []
+        for part in _parts(text):
+            if not isinstance(part, int):
+                break
+            out.append(part)
+        return out
+
+    line = numbers(upstream)[:-1]
+    ours = numbers(version)[: len(line)]
+    return ours + [0] * (len(line) - len(ours)) == line
+
+
 def _epoch(version: str) -> str:
     return version.partition(":")[0].lstrip("0") if ":" in version else ""
 
@@ -221,7 +239,8 @@ def _together(asked: Asked, names: list[str], evidence: dict[str, list[str]]) ->
 
 def proposals(ctx: Context, wanted: list[Asked], report: list) -> list:
     """One proposal for each group of packages with one answer. A package whose listing
-    can't be read, or has no builds, is a gap: named in the file, and asked for by `fill`."""
+    can't be read, that has no builds, or whose first build that high is on another release
+    line, is a gap: named in the file, and asked for by `fill`."""
     from drafter.thirdparty import Gap, Proposal
 
     out = []
@@ -241,6 +260,13 @@ def proposals(ctx: Context, wanted: list[Asked], report: list) -> list:
                 report.append(Gap(f"arch {name}", "Arch's archive lists no build of it"))
                 continue
             at = first_fixed(builds, asked.upstream)
+            if at is not None and not same_line(builds[at].upstream, asked.upstream):
+                why = (
+                    f"{builds[at].version[:40]} is on another release line than"
+                    f" {asked.upstream[:30]}: give --arch that line's fix"
+                )
+                report.append(Gap(f"arch {name}", why))
+                continue
             fixed = builds[at].version if at is not None else None
             groups.setdefault(fixed, []).append(name)
             evidence[name] = _evidence(builds, at, asked)

@@ -990,7 +990,11 @@ def propose(
     else:
         watched = watched_cpes(ctx, cves)
         chosen = [r for r in repositories if r.cpe in watched]
-    if not chosen and (cpe or not arch_fixes):
+    if not chosen and cpe:
+        raise ThirdPartyError(
+            f"--watch {_clean(cpe, 60)} isn't a product in thirdparty.toml with builds to read"
+        )
+    if not chosen and not arch_fixes:
         raise ThirdPartyError(
             "no watched product for these CVEs (thirdparty.toml); name one with --watch, or"
             " Arch's packages with --arch"

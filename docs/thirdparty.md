@@ -119,8 +119,13 @@ puts `rc`, `beta` and the like before the release, and takes a word it doesn't k
 not reaching the fix. So in doubt the proposed build is a later one, or there is none,
 and a fixed host reads "vulnerable"; write the right build into `fixed` if you know it.
 
+A higher version on another release line can lack the fix: PHP2Shell was
+fixed in PHP `8.4.27` and `8.5.12`, and `8.5.0` is above `8.4.27`. When Arch's first build that high isn't on
+the line of the version you gave (`8.5` for `8.5.12`), it isn't proposed. It is a
+`[[gap]]`: run it again with the version that fixed the line Arch ships.
+
 A package the archive doesn't have, or whose page
-can't be read, is a `[[gap]]`. The date of the build and the three builds before it
+can't be read, is a `[[gap]]` too. The date of the build and the three builds before it
 are in the evidence.
 
 For PHP2Shell this gives `8.5.12-1`, uploaded 2026-10-21, the day after it was made

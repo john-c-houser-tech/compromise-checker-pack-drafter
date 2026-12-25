@@ -130,6 +130,37 @@ def test_in_doubt_a_version_doesnt_reach_the_fix(version, upstream, expected):
     assert arch.reaches(version, upstream) is expected
 
 
+def test_a_build_on_another_release_line_is_asked_about_not_proposed(ctx, fetcher):
+    # Shaped like the real listing: Arch went from 1.1.1.q to 3.0.5.
+    fetcher.add(arch.listing_url("openssl"), ok(page(
+        "openssl", ("1.1.1.q-1", "05-Jul-2022"), ("3.0.5-1", "01-Nov-2022"),
+        ("3.0.7-2", "03-Nov-2022"),
+    )))  # fmt: skip
+    found, _, [gap] = propose(ctx, asked("openssl", "1.1.1w"))
+    assert found == [] and gap.key == "arch openssl"
+    assert "3.0.5-1 is on another release line than 1.1.1w" in gap.reason
+    assert len(gap.reason) <= 120  # as much as fill shows
+    [found], _, _ = propose(ctx, asked("openssl", "3.0.7"))
+    assert found.fixed == "3.0.7-2"
+
+
+@pytest.mark.parametrize(
+    "version, upstream, expected",
+    [
+        ("8.5.14", "8.5.12", True), ("1.9.17.p1", "1.9.16p2", True), ("9.9p1", "9.8p1", True),
+        ("260", "259", True), ("6.19.12.arch1", "6.19.12", True), ("2", "2.0.0", True),
+        ("8.5.1", "8.4.27", False), ("7.0.arch1", "6.19.12", False), ("4", "3.0.1", False),
+    ],
+)  # fmt: skip
+def test_a_release_line_is_the_numbers_before_the_last(version, upstream, expected):
+    assert arch.same_line(version, upstream) is expected
+
+
+def test_a_watched_product_that_isnt_there_is_named(ctx):
+    with pytest.raises(tp.ThirdPartyError, match="--watch no:such isn't a product"):
+        tp.propose(ctx, CVES, [], "no:such", asked())
+
+
 def test_a_pre_release_is_before_the_release():
     assert first("8.5.13", "8.5.12", "8.5.13rc1", "8.5.13", "8.5.14") == "8.5.13"
     # pacman puts 8.5.13.rc1 after 8.5.13, so only what follows it is surely fixed.
