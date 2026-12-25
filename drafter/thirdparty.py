@@ -39,7 +39,8 @@ import urllib.parse
 import xml.etree.ElementTree as ET  # noqa: S405 - fixed hosts, size-capped, expat limits
 from dataclasses import dataclass, field
 
-from drafter import candidates
+from drafter import arch, candidates
+from drafter.checkerformat.format import PACMAN_VERSION
 from drafter.feeds import Context, FeedError
 from drafter.fill import _PACKAGE, _URL, _VERSION, Entry, _names, keep
 from drafter.http import FetchError
@@ -87,7 +88,7 @@ class Gap:
 @dataclass
 class Proposal:
     key: str  # "sury ubuntu:24.04 php8.3", "remi rhel:9 safe 8.1"
-    repository: str  # sury, remi
+    repository: str  # sury, remi, arch
     release: str
     binary_names: list[str]
     versions: str
@@ -712,7 +713,7 @@ def render(
     gaps = gaps or []
     keys = [*(p.key for p in proposals), *(g.key for g in gaps)]
     lines = [
-        "# Third-party builds proposed by the pack drafter (A.3b), for a person to confirm.",
+        "# Third-party and Arch builds proposed by the pack drafter, for a person to confirm.",
         f"# CVEs: {', '.join(cves)}",
         "# Read each one's evidence; set confirm = true to draft it as proposed. An",
         "# unconfirmed one is drafted with a pattern no build matches, so its builds",
@@ -746,6 +747,8 @@ def render(
 
 _SURY_KEY = re.compile(r"sury (ubuntu:\d{2}\.\d{2}) ([a-z][a-z0-9+-]{0,30}?(\d+\.\d+))")
 _REMI_KEY = re.compile(r"remi (rhel:\d{1,2}) ([a-z0-9_-]{1,30}) ((\d+\.\d+))")
+_ARCH_KEY = re.compile(r"(arch) ([A-Za-z0-9][A-Za-z0-9+._-]{0,69})")
+_KEYS = {"sury": _SURY_KEY, "remi": _REMI_KEY, "arch": _ARCH_KEY}
 
 
 def _check(item: dict) -> tuple[str, str, list[str], str, str, str]:
@@ -756,9 +759,9 @@ def _check(item: dict) -> tuple[str, str, list[str], str, str, str]:
         item.get("binary_names"),
     )
     versions, fixed, source = item.get("versions"), item.get("fixed"), item.get("source")
-    if repository not in ("sury", "remi"):
-        raise ThirdPartyError(f"{key}: repository is sury or remi")
-    shape = (_SURY_KEY if repository == "sury" else _REMI_KEY).fullmatch(key)
+    if not isinstance(repository, str) or repository not in _KEYS:
+        raise ThirdPartyError(f"{key}: repository is sury, remi or arch")
+    shape = _KEYS[repository].fullmatch(key)
     if not shape or shape.group(1) != release or not candidates.supported(release):
         raise ThirdPartyError(
             f"{key}: the key and release don't agree, or the release isn't supported"
@@ -778,6 +781,12 @@ def _check(item: dict) -> tuple[str, str, list[str], str, str, str]:
         token = re.compile(rf"(?:^|[-_.]|lib){re.escape(branch)}(?:$|[-_.])")
         ok = versions == SURY_PATTERN and all(token.search(n) for n in names)
         home = "https://launchpad.net/~"
+    elif repository == "arch":
+        # No pattern: Arch has one build of a name, and the checker holds these entries
+        # to Arch's own builds. The key's package is still one of the entry's.
+        branch, number = shape.group(2), None
+        ok = versions == "" and branch in names
+        home = arch.ARCHIVE
     else:
         branch = number = shape.group(3)
         ok = versions == f"{branch}.*remi*"
@@ -788,7 +797,9 @@ def _check(item: dict) -> tuple[str, str, list[str], str, str, str]:
         fixed and not (_VERSION.fullmatch(fixed) and re.search(r"[^-]-[^-]+\Z", fixed))
     ):
         raise ThirdPartyError(f"{key}: fixed is a version with its revision, or empty for none")
-    if fixed and branch_of(fixed) != number:
+    if fixed and repository == "arch" and not PACMAN_VERSION.fullmatch(fixed):
+        raise ThirdPartyError(f"{key}: fixed is written as pacman shows it, like 8.5.13-1")
+    if fixed and number is not None and branch_of(fixed) != number:
         # Another branch's fix would judge this branch's builds against it.
         raise ThirdPartyError(f"{key}: fixed {fixed} isn't a {number} version")
     if not isinstance(source, str) or not _URL.fullmatch(source) or not source.startswith(home):
@@ -843,7 +854,7 @@ def confirmed_entries(
                 Entry(
                     release=release,
                     binary_names=names,
-                    versions=versions,
+                    versions=versions or None,
                     fixed=fixed or None,
                     source=source,
                     origin=repository,
@@ -953,8 +964,15 @@ def _against_run(store, run, token, present, gap_keys: set[str], cves) -> list[s
     return problems
 
 
-def propose(ctx: Context, cves: list[str], filters: list[str], cpe: str | None = None):
-    """(proposals, report lines) for the watched products these CVEs touch."""
+def propose(
+    ctx: Context,
+    cves: list[str],
+    filters: list[str],
+    cpe: str | None = None,
+    arch_fixes: list[arch.Asked] | None = None,
+):
+    """(proposals, report lines, gaps) for the watched products these CVEs touch, and for the
+    Arch packages a person gave an upstream fix for (`arch_fixes`)."""
     from drafter.fill import check_filter
 
     check_filter(filters)
@@ -964,9 +982,10 @@ def propose(ctx: Context, cves: list[str], filters: list[str], cpe: str | None =
     else:
         watched = watched_cpes(ctx, cves)
         chosen = [r for r in repositories if r.cpe in watched]
-    if not chosen:
+    if not chosen and (cpe or not arch_fixes):
         raise ThirdPartyError(
-            "no watched product for these CVEs (thirdparty.toml); name one with --watch"
+            "no watched product for these CVEs (thirdparty.toml); name one with --watch, or"
+            " Arch's packages with --arch"
         )
     wanted = set(cves)
     report, proposals = [], []
@@ -977,6 +996,13 @@ def propose(ctx: Context, cves: list[str], filters: list[str], cpe: str | None =
             proposals += found
         if repo.remi:
             proposals += remi_proposals(ctx, repo.remi, wanted, filters, fixed_upstream, report)
+    if arch_fixes:
+        proposals += arch.proposals(ctx, arch_fixes, report)
+    else:
+        report.append(
+            "Arch: nothing proposed, so an Arch or Omarchy host reads not covered; give its"
+            " packages with --arch NAMES=VERSION SOURCE"
+        )
     gaps = [g for g in report if isinstance(g, Gap)]
     notes = [str(r) for r in report if not isinstance(r, Gap)]
     return proposals, notes, gaps

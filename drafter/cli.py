@@ -28,7 +28,7 @@ import unicodedata
 import urllib.parse
 from pathlib import Path
 
-from drafter import __version__, candidates, decisions, fill, thirdparty, timeutil, upgrade
+from drafter import __version__, arch, candidates, decisions, fill, thirdparty, timeutil, upgrade
 from drafter.feeds import (
     CVE_ID,
     Context,
@@ -157,11 +157,20 @@ def _parser() -> argparse.ArgumentParser:
     )
 
     prop = commands.add_parser(
-        "propose", help="propose third-party builds (Sury, Remi) for a person to confirm (A.3b)"
+        "propose",
+        help="propose third-party builds (Sury, Remi) and Arch's for a person to confirm (A.3b)",
     )
     prop.add_argument("cves", nargs="+", metavar="CVE")
     prop.add_argument("--binaries", nargs="+", default=[], metavar="GLOB")
     prop.add_argument("--watch", metavar="CPE", help="the watched product, e.g. php:php")
+    prop.add_argument(
+        "--arch",
+        nargs=2,
+        action="append",
+        metavar=("NAMES=VERSION", "SOURCE"),
+        help="Arch's packages, the upstream version that fixed them and where that is said, e.g."
+        " php,php-fpm=8.5.12 https://www.php.net/ChangeLog-8.php (repeat for another version)",
+    )
     prop.add_argument("--out", type=Path, required=True, help="the proposals file to write")
 
     drafting = commands.add_parser(
@@ -469,8 +478,10 @@ def _propose(ctx: Context, args) -> int:
         print("not CVE numbers", file=sys.stderr)
         return 2
     try:
-        proposals, report, gaps = thirdparty.propose(ctx, cves, args.binaries, args.watch)
-    except (fill.FillError, thirdparty.ThirdPartyError) as exc:
+        proposals, report, gaps = thirdparty.propose(
+            ctx, cves, args.binaries, args.watch, arch.read_asked(args.arch)
+        )
+    except (fill.FillError, thirdparty.ThirdPartyError, arch.ArchError) as exc:
         print(safe(exc), file=sys.stderr)
         return 2
     run = thirdparty.record_run(ctx.store, cves, proposals, gaps, ctx.stamp())
@@ -770,6 +781,11 @@ def _pack_write(ctx: Context, args) -> int:
         print(
             "NATIVE ENTRIES: checker 0.1.1 and earlier refuse this pack (native: true), and"
             " report it on every pull: publish it only after a checker release that reads it."
+        )
+    if done.arch:
+        print(
+            "ARCH ENTRIES: checker 0.3.9 and earlier refuse this pack (release: arch), and report"
+            " it on every pull: publish it only after a checker release that reads it."
         )
     print(safe(f"Written to {done.path}, read-only, on branch {done.branch} (from {done.base})."))
     print(f"SHA-256: {done.sha256}")

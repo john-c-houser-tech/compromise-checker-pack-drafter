@@ -64,9 +64,14 @@ class Entry:
     versions: str | None
     fixed: str | None
     source: str
-    origin: str  # ubuntu, redhat, alma
+    origin: str  # ORDER's names
     note: str = ""
     native: bool = False  # a native Ubuntu package: versions with no revision (by hand only)
+    repository: str | None = None  # "omarchy": Omarchy's own builds, not Arch's (by hand only)
+
+
+# Where an entry came from, in the order a pack lists them.
+ORDER = ("ubuntu", "sury", "redhat", "alma", "remi", "arch", "byhand")
 
 
 OTHER_BUILDS = ("cant_judge", "not_affected")
@@ -722,9 +727,14 @@ def build(
         draft.alma_as_of = f"{alma.last_success}, {caught_up}"
     draft.not_covered = sorted(set(draft.not_covered))
     draft.guessed = sorted(set(draft.guessed))
-    order = {"ubuntu": 0, "sury": 1, "redhat": 2, "alma": 3, "remi": 4, "byhand": 5}
-    draft.entries.sort(key=lambda e: (order[e.origin], e.release, e.versions or "", e.fixed or ""))
+    sort_entries(draft)
     return draft
+
+
+def sort_entries(draft: Draft) -> None:
+    draft.entries.sort(
+        key=lambda e: (ORDER.index(e.origin), e.release, e.versions or "", e.fixed or "")
+    )
 
 
 MAX_NAMES = 50  # the checker's limits (checker/packs/format.py)
@@ -738,7 +748,7 @@ def _merge(draft: Draft) -> None:
     seen: set[tuple] = set()
     kept: list[Entry] = []
     for e in draft.entries:
-        key = (e.release, tuple(e.binary_names), e.versions, e.fixed, e.native)
+        key = (e.release, tuple(e.binary_names), e.versions, e.fixed, e.native, e.repository)
         if key in seen:
             continue
         seen.add(key)
@@ -750,7 +760,7 @@ def _merge(draft: Draft) -> None:
     clashes: dict[tuple, tuple[Entry, Entry, set, set]] = {}
     for e in kept:
         for name in e.binary_names:
-            other = owner.setdefault((e.release, e.versions, name), e)
+            other = owner.setdefault((e.release, e.repository, e.versions, name), e)
             if other is e:
                 continue
             same = (
@@ -809,6 +819,7 @@ def render_yaml(draft: Draft) -> str:
         "alma": "AlmaLinux's own builds (debranded or early), matched only by AlmaLinux's",
         "sury": "Sury's PPA, confirmed by a person (A.3b)",
         "remi": "Remi's repository, confirmed by a person (A.3b)",
+        "arch": "Arch's own builds, confirmed by a person",
         "byhand": "Written by a person in the assembly file (A.7)",
     }
     last = None
@@ -827,6 +838,8 @@ def render_yaml(draft: Draft) -> str:
         lines.append(f"      source: {_q(source)}")
         if e.native:
             lines.append("      native: true")
+        if e.repository:
+            lines.append(f"      repository: {_q(e.repository)}")
     return "\n".join(lines) + "\n"
 
 
@@ -865,6 +878,11 @@ def render_report(draft: Draft) -> str:
             "  third-party repositories (Sury, Remi): `drafter propose` proposes them for a"
             " person to confirm"
         )
+    if not any(e.release == "arch" for e in draft.entries):
+        lines.append(
+            "  Arch and Omarchy: `drafter propose --arch` proposes Arch's builds for a person to"
+            " confirm"
+        )
     lines.append(
         "  streams no vendor lists any more (php:8.1 on RHEL 9, say) and AlmaLinux's early"
         " builds announced only on its blog: hosts on them match no entry, so set"
@@ -886,17 +904,27 @@ def compare(draft: Draft, pack_text: str) -> str:
     pack = yaml.safe_load(pack_text) or {}
     signed = (pack.get("exposure") or {}).get("packages") or []
 
-    def key(release, fixed, names, native=False):
-        return (release, fixed or None, tuple(sorted(names or [])), native is True)
+    def key(release, fixed, names, native=False, repository=None):
+        theirs = repository == "omarchy"  # Arch's own repositories are one to the checker
+        return (release, fixed or None, tuple(sorted(names or [])), native is True, theirs)
 
     theirs: dict[tuple, list] = {}
     for p in signed:
         theirs.setdefault(
-            key(p.get("release"), p.get("fixed"), p.get("binary_names"), p.get("native", False)), []
+            key(
+                p.get("release"),
+                p.get("fixed"),
+                p.get("binary_names"),
+                p.get("native", False),
+                p.get("repository"),
+            ),
+            [],
         ).append(p)
     ours: dict[tuple, list] = {}
     for e in draft.entries:
-        ours.setdefault(key(e.release, e.fixed, e.binary_names, e.native), []).append(e)
+        ours.setdefault(key(e.release, e.fixed, e.binary_names, e.native, e.repository), []).append(
+            e
+        )
     lines = [f"Compared with {pack.get('id')} version {pack.get('version')}:"]
     same = 0
     for k in sorted(set(ours) & set(theirs), key=str):

@@ -1,4 +1,4 @@
-# Third-party builds (A.3b)
+# Third-party and Arch builds (A.3b)
 
 Ubuntu's and Red Hat's records can't say whether a third-party build is affected.
 So for a watched product (`drafter/thirdparty.toml`), the drafter proposes entries
@@ -95,6 +95,42 @@ different builds). Fixed is the version and the release up to its dist part
 keeps only the latest builds and their last three changelog entries, so the oldest
 fixed build listed may be later than the first fix. Hosts between the two read
 "vulnerable", the safe way round.
+
+## Arch's own builds
+
+Arch's package archive (`archive.archlinux.org`) lists every build with its date, but
+nothing says which one fixed a CVE: Arch's security tracker had one CVE from 2026 in
+August, and none from the live packs. So a person gives the packages, the upstream
+version that fixed them, and where that is said:
+
+    drafter propose CVE-2026-109618 CVE-2026-109619 --out proposals.toml \
+        --arch php,php-fpm,php-cgi=8.5.12 https://www.php.net/ChangeLog-8.php
+
+`--arch` can be repeated for packages with another version, and works for a threat
+with no watched product too. The proposal is the first build whose version reaches
+upstream's, as pacman orders them, where every later build's does as well (a version
+from before an epoch can compare above the fix and hold none). Packages first fixed
+at different builds are proposed apart. One the archive doesn't have, or whose page
+can't be read, is a `[[gap]]`. The date of the build and the three builds before it
+are in the evidence.
+
+For PHP2Shell this gives `8.5.12-1`, uploaded 2026-10-21, the day after it was made
+public.
+
+**Check the builds before it.** Arch sometimes patches a version before moving to the
+next, so a `-2` built just after the CVE may hold the fix. A host with that build then
+reads "vulnerable". The package's commits say why each build was made ("Rebuild for
+OpenSSL 4.1"): follow Source Files on its archlinux.org page, which the evidence
+links. When a build does hold the fix, write its version into `fixed`; `fill` names the
+change, so it is checked twice.
+
+An Arch entry has no `versions` pattern. The checker holds it to Arch's own builds:
+on Omarchy, a package from Omarchy's repository, or one built on the machine, reads
+"can't judge" (Compromise Checker, `docs/packs.md`). An entry for Omarchy's builds is
+written by hand in the assembly file, with `repository = "omarchy"`.
+
+Checker 0.3.9 and earlier refuse a pack with an Arch entry, on every pull. `drafter pack
+write` says so: publish one only after a checker release that reads it.
 
 ## History test: PHP2Shell (2026-11-07)
 
