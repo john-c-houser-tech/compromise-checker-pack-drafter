@@ -5,8 +5,8 @@ The drafter reads seven feeds, Red Hat's advisories, two third-party repositorie
 `ubuntu.com`, `access.redhat.com`, `security.access.redhat.com` (Red Hat's
 CSAF advisories, read by `drafter fill`), and for `drafter propose`
 `api.launchpad.net`, `launchpad.net`, `launchpadlibrarian.net` (Sury) and
-`rpms.remirepo.net` (Remi), and for `drafter draft` `api.github.com` (GitHub's
-security advisories, B.1). It refuses any other address, plain http,
+`rpms.remirepo.net` (Remi), `archive.archlinux.org` (Arch's builds), and for
+`drafter draft` `api.github.com` (GitHub's security advisories, B.1). It refuses any other address, plain http,
 and any redirect that leaves the list (`drafter/http.py`). The one exception is a
 page a person adds on an approved card (B.2, D9): any public https site, by its own
 rules (`docs/web.md`), fetched once when added and kept as feed `added`.

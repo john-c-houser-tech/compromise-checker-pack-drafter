@@ -94,7 +94,11 @@ def _when(value: Any, name: str) -> dt.datetime:
     return when.astimezone(dt.UTC)
 
 
-FAMILIES = {"ubuntu": ("ubuntu", "sury"), "rhel": ("redhat", "alma", "remi")}  # by fill origin
+FAMILIES = {  # by fill origin
+    "ubuntu": ("ubuntu", "sury"),
+    "rhel": ("redhat", "alma", "remi"),
+    "arch": ("arch",),
+}
 _VENDOR_OF = {"ubuntu": "ubuntu", "rhel": "redhat"}
 
 
@@ -108,17 +112,21 @@ def _printable(text: str, name: str) -> str:
 def _by_hand(item: Any) -> fill.Entry:
     """A package entry a person writes: what the vendor data couldn't (a release Red
     Hat calls affected with no fixed build to take binary names from, say)."""
-    keys = {"release", "binary_names", "versions", "fixed", "source", "note", "native"}
+    keys = {"release", "binary_names", "versions", "fixed", "source", "note", "native",
+            "repository"}  # fmt: skip
     if not isinstance(item, dict) or set(item) - keys or not {"release", "binary_names",
                                                                "source"} <= set(item):  # fmt: skip
         raise AssembleError(
             "exposure.by_hand: each entry has release, binary_names and source, and may have"
-            " versions, fixed (none: no fix yet), note and native (true: a native Ubuntu"
-            " package, whose versions have no revision)"
+            " versions, fixed (none: no fix yet), note, native (true: a native Ubuntu"
+            " package, whose versions have no revision) and repository (omarchy: Omarchy's own"
+            " builds, not Arch's)"
         )
     release = item["release"]
-    if not isinstance(release, str) or not re.fullmatch(r"(ubuntu|rhel):[\d.]+", release):
-        raise AssembleError(f"exposure.by_hand: release like ubuntu:24.04 or rhel:9: {release!r}")
+    if not isinstance(release, str) or not re.fullmatch(r"(ubuntu|rhel):[\d.]+|arch", release):
+        raise AssembleError(
+            f"exposure.by_hand: release like ubuntu:24.04, rhel:9 or arch: {release!r}"
+        )
     names = item["binary_names"]
     if not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names):
         raise AssembleError("exposure.by_hand: binary_names is a list of names")
@@ -131,6 +139,12 @@ def _by_hand(item: Any) -> fill.Entry:
         raise AssembleError(
             f"exposure.by_hand: native is for Ubuntu's native packages, not {release}"
         )
+    repository = item.get("repository")
+    if repository is not None and (repository != "omarchy" or release != "arch"):
+        raise AssembleError(
+            "exposure.by_hand: repository is omarchy, on release arch, for Omarchy's own builds"
+            " (without it, an entry is for Arch's)"
+        )
     note = _printable(" ".join(str(item.get("note", "")).split()), "by_hand note")
     return fill.Entry(
         release,
@@ -141,6 +155,7 @@ def _by_hand(item: Any) -> fill.Entry:
         "byhand",
         f"added by a person{': ' + note if note else ''}",
         item.get("native", False),
+        repository,
     )
 
 
@@ -184,7 +199,7 @@ def read_assembly(path: Path) -> Assembly:
     if packages_from is not None and (
         not isinstance(packages_from, dict)
         or not packages_from
-        or set(packages_from) - set(FAMILIES)
+        or set(packages_from) - set(_VENDOR_OF)
         or not all(
             isinstance(v, list) and v and all(isinstance(c, str) and CVE_ID.match(c) for c in v)
             for v in packages_from.values()
@@ -428,6 +443,7 @@ class Written:
     base: str = ""
     replaced: list[str] = field(default_factory=list)  # packages_from, said plainly
     needs_a_person: list[str] = field(default_factory=list)
+    arch: bool = False  # it has entries for Arch, which checker 0.3.9 and earlier refuse
     edits: list[str] | None = None  # parts changed from the AI's answer; None: unknown
 
 
@@ -542,6 +558,8 @@ _LIMIT = re.compile(r"^\d+ entries: the checker takes at most")
 
 def _gap_family(line: str) -> str | None:
     """Which family a fill note is about, or None for both."""
+    if line.startswith("arch "):
+        return "arch"
     if line.startswith("rhel:") or "Red Hat" in line or "AlmaLinux" in line or "RHEL" in line:
         return "rhel"
     if line.startswith("ubuntu:") or "Ubuntu" in line:
@@ -630,7 +648,9 @@ def _packages(
     fill._merge(filled)
     filled.conflicts = list(dict.fromkeys(filled.conflicts))  # each once
     if ctx is not None:
-        if not a.thirdparty:
+        if not a.thirdparty or not thirdparty.reads_repositories(
+            a.thirdparty.read_text(encoding="utf-8")
+        ):
             for cpe in thirdparty.has_repositories(ctx, reviewed.cves):
                 filled.conflicts.append(
                     f"{cpe} has third-party builds (thirdparty.toml): without a confirmed"
@@ -642,9 +662,16 @@ def _packages(
                 f"{cve}: no NVD or CISA row in the store, so whether it touches a third-party"
                 " build can't be told"
             )
-    order = {"ubuntu": 0, "sury": 1, "redhat": 2, "alma": 3, "remi": 4, "byhand": 5}
-    filled.entries.sort(key=lambda e: (order[e.origin], e.release, e.versions or "", e.fixed or ""))
+    fill.sort_entries(filled)
     return filled, replaced
+
+
+def _names(gap: str, line: str) -> bool:
+    """Whether an accepted gap is the start of this line, up to the end of a word: "arch php"
+    isn't the start of "arch php-fpm: …"."""
+    if not line.startswith(gap):
+        return False
+    return not (re.search(r"[\w+]\Z", gap) and re.match(r"[\w+]|[.-]\w", line[len(gap) :]))
 
 
 def _gaps(conflicts: list[str], accepted: list[tuple[str, str]]) -> tuple[list[str], list[str]]:
@@ -652,8 +679,8 @@ def _gaps(conflicts: list[str], accepted: list[tuple[str, str]]) -> tuple[list[s
     sentence for all of them would also cover new ones in a later version. An
     acceptance that matches no gap any more is refused, for the same reason.
     Returns (the gaps, each accepted one with its reason)."""
-    open_gaps = [c for c in conflicts if not any(c.startswith(g) for g, _ in accepted)]
-    stale = [g for g, _ in accepted if not any(c.startswith(g) for c in conflicts)]
+    open_gaps = [c for c in conflicts if not any(_names(g, c) for g, _ in accepted)]
+    stale = [g for g, _ in accepted if not any(_names(g, c) for c in conflicts)]
     if stale:
         raise AssembleError(
             "accepted gaps that aren't there any more (take them out of the assembly file):\n  "
@@ -665,9 +692,7 @@ def _gaps(conflicts: list[str], accepted: list[tuple[str, str]]) -> tuple[list[s
             " binary filter, packages_from) or accept it by name, with a reason"
             ' (accept = [{gap = "…", reason = "…"}]):\n  ' + "\n  ".join(open_gaps)
         )
-    settled = [
-        f"{c} (accepted: {next(r for g, r in accepted if c.startswith(g))})" for c in conflicts
-    ]
+    settled = [f"{c} (accepted: {next(r for g, r in accepted if _names(g, c))})" for c in conflicts]
     return conflicts, settled
 
 
@@ -842,6 +867,7 @@ def write(
         base=f"{BASE_BRANCH} at {base}",
         replaced=replaced,
         needs_a_person=settled + list(filled.missing) + ([current] if current else []),
+        arch=any(e.release == "arch" for e in filled.entries),
         edits=edits,
     )
 

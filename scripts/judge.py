@@ -55,9 +55,9 @@ def main() -> int:
     now = datetime(2026, 11, 7, tzinfo=UTC)
 
     def verdict(pack, release, binary, version):
-        family, number = release.split(":")
+        family, _, number = release.partition(":")
         host = {"os": {"id": family, "version_id": number}}
-        manager = "dpkg" if family == "ubuntu" else "rpm"
+        manager = {"ubuntu": "dpkg", "arch": "pacman"}.get(family, "rpm")
         installed = {
             f"{binary} x86_64": {
                 "version": version,

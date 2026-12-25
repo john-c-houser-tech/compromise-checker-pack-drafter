@@ -518,8 +518,16 @@ NATIVE_CERTS = (
 )
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_the_cli_writes_then_tells_how_to_sign(tmp_path, clone, monkeypatch, capsys, native):
+OMARCHY_BROTLI = (
+    '[{release = "arch", binary_names = ["brotli"], fixed = "1.2.1-1.1",'
+    ' repository = "omarchy", source = "https://example.org/omarchy"},'
+    ' {release = "arch", binary_names = ["brotli"], fixed = "1.2.1-1",'
+    ' source = "https://archive.archlinux.org/packages/b/brotli/"}]'
+)
+
+
+@pytest.mark.parametrize("by_hand", [None, NATIVE_CERTS, OMARCHY_BROTLI])
+def test_the_cli_writes_then_tells_how_to_sign(tmp_path, clone, monkeypatch, capsys, by_hand):
     home = tmp_path / "home"
     home.mkdir()
     s = Store(home / "drafter.sqlite3")
@@ -538,10 +546,11 @@ def test_the_cli_writes_then_tells_how_to_sign(tmp_path, clone, monkeypatch, cap
                                 "https://ubuntu.com/security/notices/USN-8956-1", "ubuntu")],
         ),
     )  # fmt: skip
-    path = _assembly(tmp_path, draft, **({"by_hand": NATIVE_CERTS} if native else {}))
+    path = _assembly(tmp_path, draft, **({"by_hand": by_hand} if by_hand else {}))
     assert cli.main(["--home", str(home), "pack", "write", str(path), "--packs", str(clone)]) == 0
     out = capsys.readouterr().out
-    assert ("checker 0.1.1 and earlier refuse this pack" in out) == native
+    assert ("checker 0.1.1 and earlier refuse this pack" in out) == (by_hand == NATIVE_CERTS)
+    assert ("checker 0.3.9 and earlier refuse this pack" in out) == (by_hand == OMARCHY_BROTLI)
     assert "read-only, on branch pack/brotli-2026-10-v1" in out and "SHA-256: " in out
     assert "minisign -S -s ~/nouriloop-keys/pack.key -m " in out
     assert '-t "brotli-2026-10 version 1"' in out
@@ -812,6 +821,9 @@ def test_a_native_ubuntu_package_is_written_as_one(store, tmp_path, clone, ready
     [
         '[{release = "rhel:9", binary_names = ["x"], source = "https://x.example/", native = 1}]',
         '[{release = "rhel:9", binary_names = ["x"], source = "https://x/", native = true}]',
+        '[{release = "arch:1", binary_names = ["x"], source = "https://x/"}]',
+        '[{release = "rhel:9", binary_names = ["x"], source = "https://x/", repository="omarchy"}]',
+        '[{release = "arch", binary_names = ["x"], source = "https://x/", repository = "extra"}]',
         '[{release = "debian:12", binary_names = ["x"], source = "https://x.example/"}]',
         '[{release = "rhel:9", binary_names = [], source = "https://x.example/"}]',
         '[{release = "rhel:9", binary_names = ["x"]}]',
@@ -995,11 +1007,37 @@ def test_unknown_cves_are_reported_with_a_proposals_file_too(
 
     monkeypatch.setattr(thirdparty, "confirmed_entries", lambda text, cves, store: ([], 0, []))
     monkeypatch.setattr(thirdparty, "unknown_cves", lambda ctx, cves: [CVE])
+    monkeypatch.setattr(thirdparty, "has_repositories", lambda ctx, cves: [])
     proposals = tmp_path / "p.toml"
     proposals.write_text("")
     a = assemble.read_assembly(_assembly(tmp_path, draft, thirdparty=f'"{proposals}"'))
     with pytest.raises(assemble.AssembleError, match="no NVD or CISA row"):
         assemble.write(store, object(), a, clone, now=lambda: NOW)
+
+
+def test_a_proposals_file_for_arch_alone_doesnt_stand_for_sury_and_remi(
+    store, tmp_path, clone, ready, monkeypatch
+):
+    draft, _ = ready
+    from drafter import thirdparty
+
+    monkeypatch.setattr(thirdparty, "confirmed_entries", lambda text, cves, store: ([], 0, []))
+    monkeypatch.setattr(thirdparty, "unknown_cves", lambda ctx, cves: [])
+    monkeypatch.setattr(thirdparty, "has_repositories", lambda ctx, cves: ["php:php"])
+    proposals = tmp_path / "p.toml"
+    a = assemble.read_assembly(_assembly(tmp_path, draft, thirdparty=f'"{proposals}"'))
+    proposals.write_text('[[proposal]]\nkey = "arch php"\n')
+    with pytest.raises(assemble.AssembleError, match="php:php has third-party builds"):
+        assemble.write(store, object(), a, clone, now=lambda: NOW)
+    proposals.write_text('[[gap]]\nkey = "remi rhel:9 remi 8.4"\n')
+    assemble.write(store, object(), a, clone, now=lambda: NOW)
+
+
+def test_an_accepted_gap_ends_at_a_word():
+    assert assemble._names("arch php", "arch php: no such package")
+    assert assemble._names("arch php: no", "arch php: no such package")
+    for other in ("arch php-fpm: gone", "arch php8: gone", "arch php.x: gone", "arch ph"):
+        assert not assemble._names("arch php", other)
 
 
 def test_a_failed_new_write_leaves_no_empty_folder(store, tmp_path, clone, ready, monkeypatch):
