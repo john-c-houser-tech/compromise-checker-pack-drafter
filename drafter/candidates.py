@@ -569,6 +569,8 @@ RHEL_MAJORS = frozenset({"9", "10"})  # Rocky Linux and AlmaLinux follow RHEL
 
 
 def supported(release: str) -> bool:
+    if release == "arch":
+        return True  # rolling: one release, Omarchy's too
     family, _, version = release.partition(":")
     if family == "ubuntu":
         lts = re.fullmatch(r"(\d{2})\.04", version) and int(version[:2]) % 2 == 0

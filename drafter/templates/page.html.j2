@@ -18,6 +18,7 @@
   </div>
 </header>
 <main>
+{% macro says(shown) %}{{ {"yes": "Likely yes", "no": "Likely no", "unsure": "Unsure"}[shown.verdict] }}{% if shown.chance is not none %} ({{ shown.chance }}% chance){% endif %}{% endmacro %}
 {% if error %}
   <p class="banner banner-error" role="alert">{{ error }}</p>
 {% endif %}
@@ -156,17 +157,57 @@
       {% set keep = kept.reason if mine else "" %}
       {% set keep_leaves = kept.leaves if mine else "" %}
       {% set folded = c.covered or not st.open %}
+      {# Outside the form's fold, so an answer about a decided or covered threat shows too. #}
+      {% if mine and kept.note %}<p class="banner banner-error" role="alert">{{ kept.note }}</p>{% endif %}
+      {% set sug = c.suggestion %}
+      {% if sug %}
+      <section class="suggested" aria-labelledby="a-{{ c.anchor }}">
+        <h4 id="a-{{ c.anchor }}">The AI: would it leave signs the checker can see?</h4>
+        <p class="verdict">{% if sug.shown.verdict %}<strong>{{ says(sug.shown) }}:</strong> {{ sug.shown.reason }}{% else %}No verdict: this answer is from before there was one.{% if suggests.on %} Suggest again brings one.{% endif %}{% endif %}
+        {%+ if sug.shown.usable %} <button type="submit" form="f-{{ c.anchor }}" formaction="/use#{{ c.anchor }}" class="btn btn-small" aria-label="Use this for {{ c.name }}">Use this</button>{% endif %}</p>
+        <details><summary>Details</summary>
+        {% if sug.shown.chance is not none %}<p class="when">The chance is the AI's own estimate, not a measured rate.</p>{% endif %}
+        {% if sug.shown.signs %}
+        <ul>
+        {% for s in sug.shown.signs %}
+          <li>{{ s.sign }} <span class="when">{% if s.strength == "specific" %}The AI says it points to this threat{% elif s.strength == "general" %}Any break-in that ran code could leave it{% else %}Weak: healthy servers show it too{% endif %}. Seen by <code>{{ s.seen_by }}</code> ({{ s.what }}).</span>
+            {% if s.quote %}<span class="when">The AI quotes {{ s.source }}: <q>{{ s.quote }}</q> Check that it supports the sign.</span>{% else %}<span class="when">The AI's inference: no matching quote in the sources.</span>{% endif %}</li>
+        {% endfor %}
+        </ul>
+        {% elif sug.shown.dropped %}
+        <p><strong>No usable signs:</strong> the AI gave {{ sug.shown.dropped }}, but none named anything the checker has. This isn't the same as nothing to see.</p>
+        {% else %}
+        <p><strong>The AI found nothing the checker could see.</strong></p>
+        {% endif %}
+        <p>{{ sug.shown.why }}</p>
+        {% if sug.shown.unknowns %}<p class="when">The sources don't say: {{ sug.shown.unknowns|join(" ") }}</p>{% endif %}
+        {% if sug.shown.signs and sug.shown.dropped %}<p class="when">Left out: {{ sug.shown.dropped }} that named nothing the checker has.</p>{% endif %}
+        {% if sug.shown.over %}<p class="when">Left out: {{ sug.shown.over }} more than the most shown.</p>{% endif %}
+        <p class="when">Asked {{ sug.sent_at[:16]|replace("T", " ") }} UTC, {{ sug.model }}, ${{ "%.2f"|format(sug.cost) }}.</p>
+        </details>
+      </section>
+      {% endif %}
+      {% if c.asked and not c.asked.shown %}
+      <p class="when">The last try, {{ c.asked.sent_at[:16]|replace("T", " ") }} UTC, brought no usable answer ({{ c.asked.stop_reason }}).</p>
+      {% endif %}
       {% if not folded %}
-      <form class="decide" method="post" action="/decide">
+      <form class="decide" id="f-{{ c.anchor }}" method="post" action="/decide">
       {% else %}
       <details{% if mine %} open{% endif %}><summary>{{ "Decide anyway" if c.covered else "Decide again" }}</summary>
-      <form class="decide" method="post" action="/decide">
+      <form class="decide" id="f-{{ c.anchor }}" method="post" action="/decide">
       {% endif %}
         <input type="hidden" name="token" value="{{ token }}">
         <input type="hidden" name="kind" value="{{ c.kind }}">
         <input type="hidden" name="cves" value="{{ c.cves|join(',') }}">
         <input type="hidden" name="families" value="{{ c.families }}">
         <input type="hidden" name="signs" value="{{ c.signs }}">
+        <input type="hidden" name="after" value="{{ c.asked.id if c.asked else 0 }}">
+        {% if suggests.on %}
+        <p class="suggest"><button type="submit" formaction="/suggest#{{ c.anchor }}" class="btn btn-small">{{ "Suggest again" if c.asked else "Suggest signs" }}</button>
+          <span class="when">Asks the AI. Up to a few minutes; at most ${{ "%.2f"|format(suggests.cap) }} (${{ "%.2f"|format(suggests.spent) }} of ${{ "%.2f"|format(suggests.total) }} spent).</span></p>
+        {% else %}
+        <p class="when">Suggest signs is off: no API key (docs/web.md).</p>
+        {% endif %}
         <label for="l-{{ c.anchor }}">What would it leave on a server? (needed to approve: the signs the checker could look for; if nothing, reject)</label>
         <textarea id="l-{{ c.anchor }}" name="leaves" rows="2" maxlength="500">{{ keep_leaves }}</textarea>
         <label for="r-{{ c.anchor }}">Reason (needed to reject; optional to approve)</label>
@@ -199,9 +240,10 @@
 <section class="section" id="history">
   <h2>Decisions <span class="quiet">newest first; kept, never changed</span></h2>
   {% if not history %}<p class="empty">None yet.</p>{% else %}
+  {% if went.yes[1] or went.no[1] %}<p>Where the AI said no, you rejected {{ went.no[0] }} of {{ went.no[1] }}; where it said yes, you approved {{ went.yes[0] }} of {{ went.yes[1] }}. <span class="quiet">Each threat once, by its latest decision. You may reject for other reasons than signs, so read those before counting one against the AI.</span></p>{% endif %}
   <div class="table-wrap">
   <table>
-    <thead><tr><th>When (UTC)</th><th>Verdict</th><th>Threat</th><th>Reason</th><th>Would leave on a server</th><th>By</th></tr></thead>
+    <thead><tr><th>When (UTC)</th><th>Verdict</th><th>Threat</th><th>Reason</th><th>Would leave on a server</th><th>The AI: signs left?</th><th>By</th></tr></thead>
     <tbody>
     {% for d in history %}
       <tr>
@@ -210,6 +252,7 @@
         <td>{{ d.families|join(", ") or "?" }}<br><span class="quiet">{{ d.cves|join(", ") }}</span></td>
         <td>{{ d.reason or "–" }}</td>
         <td>{{ d.leaves or "–" }}</td>
+        <td>{% if said[d.id] %}{{ says(said[d.id]) }}{% else %}–{% endif %}</td>
         <td>{{ d.decided_by }}</td>
       </tr>
     {% endfor %}

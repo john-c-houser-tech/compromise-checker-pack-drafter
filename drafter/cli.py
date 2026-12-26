@@ -28,7 +28,7 @@ import unicodedata
 import urllib.parse
 from pathlib import Path
 
-from drafter import __version__, candidates, decisions, fill, thirdparty, timeutil, upgrade
+from drafter import __version__, arch, candidates, decisions, fill, thirdparty, timeutil, upgrade
 from drafter.feeds import (
     CVE_ID,
     Context,
@@ -157,11 +157,20 @@ def _parser() -> argparse.ArgumentParser:
     )
 
     prop = commands.add_parser(
-        "propose", help="propose third-party builds (Sury, Remi) for a person to confirm (A.3b)"
+        "propose",
+        help="propose third-party builds (Sury, Remi) and Arch's for a person to confirm (A.3b)",
     )
     prop.add_argument("cves", nargs="+", metavar="CVE")
     prop.add_argument("--binaries", nargs="+", default=[], metavar="GLOB")
     prop.add_argument("--watch", metavar="CPE", help="the watched product, e.g. php:php")
+    prop.add_argument(
+        "--arch",
+        nargs=2,
+        action="append",
+        metavar=("NAMES=VERSION", "SOURCE"),
+        help="Arch's packages, the upstream version that fixed them and where that is said, e.g."
+        " php,php-fpm=8.5.12 https://www.php.net/ChangeLog-8.php (repeat for another version)",
+    )
     prop.add_argument("--out", type=Path, required=True, help="the proposals file to write")
 
     drafting = commands.add_parser(
@@ -220,6 +229,11 @@ def _parser() -> argparse.ArgumentParser:
     )
     web.add_argument(
         "--days", type=int, default=30, help="signalled in the last N days (default: %(default)s)"
+    )
+    web.add_argument(
+        "--past-tell-mark",
+        action="store_true",
+        help="let Suggest signs spend past the $5 mark (once John has said to go on)",
     )
     commands.add_parser("decisions", help="every approve and reject, newest first (A.4)")
     return parser
@@ -436,12 +450,14 @@ def _fill(ctx: Context, args) -> int:
                 " third-party build (thirdparty.toml) can't be told: check by hand, or fetch"
                 " the feeds first"
             )
-        if not args.thirdparty:
+        if not args.thirdparty or not thirdparty.reads_repositories(
+            args.thirdparty.read_text(encoding="utf-8")
+        ):
             for cpe in thirdparty.has_repositories(ctx, cves):
                 draft.conflicts.append(
                     f"{cpe} has third-party builds (thirdparty.toml): run `drafter propose` and"
-                    " pass --thirdparty. Until then they aren't named, and a host on one"
-                    " reads not affected"
+                    " pass its file, with theirs in it, as --thirdparty. Until then they aren't"
+                    " named, and a host on one reads not affected"
                 )
     except (fill.FillError, thirdparty.ThirdPartyError) as exc:
         print(safe(exc), file=sys.stderr)
@@ -464,8 +480,10 @@ def _propose(ctx: Context, args) -> int:
         print("not CVE numbers", file=sys.stderr)
         return 2
     try:
-        proposals, report, gaps = thirdparty.propose(ctx, cves, args.binaries, args.watch)
-    except (fill.FillError, thirdparty.ThirdPartyError) as exc:
+        proposals, report, gaps = thirdparty.propose(
+            ctx, cves, args.binaries, args.watch, arch.read_asked(args.arch)
+        )
+    except (fill.FillError, thirdparty.ThirdPartyError, arch.ArchError) as exc:
         print(safe(exc), file=sys.stderr)
         return 2
     run = thirdparty.record_run(ctx.store, cves, proposals, gaps, ctx.stamp())
@@ -498,7 +516,8 @@ def _web(home: Path, args) -> int:
     if args.packs is not None and not (args.packs / "index.yaml").is_file():
         print(f"--packs: no index.yaml in {safe(args.packs)}", file=sys.stderr)
         return 2
-    site = web.Site(home=home, port=args.port, origin=origin, days=args.days, packs=args.packs)
+    site = web.Site(home=home, port=args.port, origin=origin, days=args.days, packs=args.packs,
+                    past_tell=args.past_tell_mark)  # fmt: skip
     try:
         server = web.make_server(site)
     except (StoreError, OSError, sqlite3.Error) as exc:
@@ -765,6 +784,11 @@ def _pack_write(ctx: Context, args) -> int:
             "NATIVE ENTRIES: checker 0.1.1 and earlier refuse this pack (native: true), and"
             " report it on every pull: publish it only after a checker release that reads it."
         )
+    if done.arch:
+        print(
+            "ARCH ENTRIES: checker 0.3.9 and earlier refuse this pack (release: arch), and report"
+            " it on every pull: publish it only after a checker release that reads it."
+        )
     print(safe(f"Written to {done.path}, read-only, on branch {done.branch} (from {done.base})."))
     print(f"SHA-256: {done.sha256}")
     print(
@@ -780,22 +804,24 @@ def _pack_write(ctx: Context, args) -> int:
 
 
 def _spend(store: Store) -> int:
-    from drafter import draft
+    from drafter import draft, suggest
 
     rows = draft.ledger(store)
     for r in rows:
+        asked = f"try {r['attempt']}" if r["attempt"] else "suggestion"
         state = "" if r["settled"] else "  (never settled: counted at its most)"
         print(
             safe(
                 f"{r['sent_at'][:16].replace('T', ' ')}  {', '.join(json.loads(r['cves']))}"
-                f"  try {r['attempt']}  {r['stop_reason'] or '?'}  ${r['cost']:.4f}"
+                f"  {asked}  {r['stop_reason'] or '?'}  ${r['cost']:.4f}"
                 f"  {r['request_id'] or ''}{state}"
             )
         )
     total = draft.spent(store)
     print(
         f"spent ${total:.2f} of ${draft.TOTAL_CAP:.2f}; at most ${draft.PER_DRAFT_CAP:.2f} a"
-        f" draft; John is told at ${draft.TELL_AT:.2f} ({draft.MODEL}, D6)"
+        f" draft and ${suggest.CAP:.2f} a suggestion; John is told at"
+        f" ${draft.TELL_AT:.2f} ({draft.MODEL}, D6)"
     )
     return 0
 

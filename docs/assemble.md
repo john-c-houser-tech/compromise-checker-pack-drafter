@@ -2,9 +2,9 @@
 
 A pack comes from three things:
 
-- **the prose** (title, mitigations, detections, remediation, references): the AI's
-  draft from `drafter draft` (A.5), held to the sources (A.6), then **read and
-  accepted by a person**, who may edit it;
+- **the prose** (title, ATT&CK techniques, mitigations, detections, remediation,
+  references): the AI's draft from `drafter draft` (A.5), held to the sources (A.6),
+  then **read and accepted by a person**, who may edit it;
 - **the packages**: vendor data, written by `drafter fill` (A.3) at assembly;
 - **what only a person decides**, in an assembly file: the pack's id and version,
   when the threat became usable, how much exposure weighs, which binaries count, and
@@ -62,8 +62,9 @@ reasons are shown under NEEDS A PERSON. A vendor that doesn't track a CVE at all
 ("Ubuntu has no record for …", routine for a RHEL-only CVE) is shown there but
 doesn't stop the write. A `by_hand`
 entry (release, binary names, source, and optionally versions, a fixed build, a
-note, and `native = true` for a native Ubuntu package such as ca-certificates, whose
-versions have no revision: the checker's format refuses a revision-less fix otherwise)
+note, `native = true` for a native Ubuntu package such as ca-certificates, whose
+versions have no revision: the checker's format refuses a revision-less fix otherwise,
+and on release `arch`, `repository = "omarchy"` for Omarchy's own builds)
 is marked in the pack as written by a person, and held to the same clash rules as the
 vendors' entries. When Ubuntu's own data gives such a fix, the fill doesn't guess: it
 names the binaries with a pattern nothing matches (every build reads can't judge) and

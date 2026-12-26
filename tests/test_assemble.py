@@ -181,6 +181,35 @@ def test_a_pack_is_written_frozen_on_its_own_branch(store, tmp_path, clone, read
     assert "Not reviewed, not signed" not in text  # fill's own header isn't carried over
 
 
+def _with(tmp_path, attack_lines):
+    path = tmp_path / "edited.draft.yaml"
+    path.write_text(DRAFT.replace("mitigations: []", attack_lines))
+    return path
+
+
+def test_a_drafts_techniques_go_into_the_pack(store, tmp_path, clone, ready):
+    """E.1: the threat's techniques beside its CVEs, a detection's on it. The draft above, from
+    before them, names none and still assembles (the test before this one)."""
+    draft, _ = ready
+    draft.write_text(
+        DRAFT.replace("\nmitigations: []", "\nattack:\n- T1190\nmitigations: []").replace(
+            "  likelihood_ratio: 2\n",
+            "  likelihood_ratio: 2\n- id: odd-file\n  title: A PHP file in an upload folder\n"
+            "  snapshot: {section: web_files, key: {glob: '*/uploads/*.php'}, state: added}\n"
+            "  likelihood_ratio: 8\n  attack: [T1505.003]\n",
+        )
+    )
+    text = _write(store, tmp_path, clone, draft).path.read_text()
+    assert f"cves: [{CVE}]\nattack: [T1190]\nexposure:" in text
+    # Left empty by hand, it names none, as [] does.
+    assert assemble.read_draft(_with(tmp_path, "attack:\nmitigations: []")).parts["attack"] == []
+    from drafter.checkerformat import format as packformat
+
+    pack = packformat.read(text.encode())
+    assert pack.attack == ["T1190"] and pack.detections[1].attack == ["T1505.003"]
+    assert "prose (title, attack, mitigations, detections, remediation, references)" in text
+
+
 def test_a_familys_packages_come_from_the_cves_the_person_names(store, tmp_path, clone, ready):
     draft, asked = ready
     _cve(store, OTHER)  # in the store, with Red Hat's record
@@ -300,6 +329,24 @@ def test_only_an_approved_threat_is_assembled(store, tmp_path, clone, ready):
         (DRAFT.replace(f"# CVEs: {CVE}", "# CVE list gone"), "doesn't say which CVEs"),
         (DRAFT + "extra: field\n", "should hold just"),
         (DRAFT.replace("mitigations: []", "mitigations: &a []\nx: *a"), "aliases"),
+        # A person's edit to attack (E.1): a list of IDs, or nothing.
+        (DRAFT.replace("\nmitigations: []", "\nattack: 5\nmitigations: []"), "a list of ATT&CK"),
+        (
+            DRAFT.replace("\nmitigations: []", "\nattack: T1190\nmitigations: []"),
+            "a list of ATT&CK",
+        ),
+        (
+            DRAFT.replace("\nmitigations: []", "\nattack: {T1190: x}\nmitigations: []"),
+            "a list of ATT&CK",
+        ),
+        (
+            DRAFT.replace("\nmitigations: []", "\nattack: ['T1190, T1068']\nmitigations: []"),
+            "a list of ATT&CK",
+        ),
+        (
+            DRAFT.replace("\nmitigations: []", "\nattack: [T1190, 7]\nmitigations: []"),
+            "a list of ATT&CK",
+        ),
     ],
 )
 def test_a_draft_that_isnt_a_usable_one_is_refused(tmp_path, text, message):
@@ -471,8 +518,16 @@ NATIVE_CERTS = (
 )
 
 
-@pytest.mark.parametrize("native", [False, True])
-def test_the_cli_writes_then_tells_how_to_sign(tmp_path, clone, monkeypatch, capsys, native):
+OMARCHY_BROTLI = (
+    '[{release = "arch", binary_names = ["brotli"], fixed = "1.2.1-1.1",'
+    ' repository = "omarchy", source = "https://example.org/omarchy"},'
+    ' {release = "arch", binary_names = ["brotli"], fixed = "1.2.1-1",'
+    ' source = "https://archive.archlinux.org/packages/b/brotli/"}]'
+)
+
+
+@pytest.mark.parametrize("by_hand", [None, NATIVE_CERTS, OMARCHY_BROTLI])
+def test_the_cli_writes_then_tells_how_to_sign(tmp_path, clone, monkeypatch, capsys, by_hand):
     home = tmp_path / "home"
     home.mkdir()
     s = Store(home / "drafter.sqlite3")
@@ -491,10 +546,11 @@ def test_the_cli_writes_then_tells_how_to_sign(tmp_path, clone, monkeypatch, cap
                                 "https://ubuntu.com/security/notices/USN-8956-1", "ubuntu")],
         ),
     )  # fmt: skip
-    path = _assembly(tmp_path, draft, **({"by_hand": NATIVE_CERTS} if native else {}))
+    path = _assembly(tmp_path, draft, **({"by_hand": by_hand} if by_hand else {}))
     assert cli.main(["--home", str(home), "pack", "write", str(path), "--packs", str(clone)]) == 0
     out = capsys.readouterr().out
-    assert ("checker 0.1.1 and earlier refuse this pack" in out) == native
+    assert ("checker 0.1.1 and earlier refuse this pack" in out) == (by_hand == NATIVE_CERTS)
+    assert ("checker 0.3.9 and earlier refuse this pack" in out) == (by_hand == OMARCHY_BROTLI)
     assert "read-only, on branch pack/brotli-2026-10-v1" in out and "SHA-256: " in out
     assert "minisign -S -s ~/nouriloop-keys/pack.key -m " in out
     assert '-t "brotli-2026-10 version 1"' in out
@@ -559,6 +615,7 @@ def _ai_answer(store, **changes):
 
     answer = {
         "title": f"Google Brotli decoder out-of-bounds write ({CVE})",
+        "attack": [],
         "mitigations_yaml": "[]",
         "detections_yaml": "- id: service-segfault\n  check: kernel.segfault\n"
         "  counts: while_exposed\n  likelihood_ratio: 2\n",
@@ -764,6 +821,9 @@ def test_a_native_ubuntu_package_is_written_as_one(store, tmp_path, clone, ready
     [
         '[{release = "rhel:9", binary_names = ["x"], source = "https://x.example/", native = 1}]',
         '[{release = "rhel:9", binary_names = ["x"], source = "https://x/", native = true}]',
+        '[{release = "arch:1", binary_names = ["x"], source = "https://x/"}]',
+        '[{release = "rhel:9", binary_names = ["x"], source = "https://x/", repository="omarchy"}]',
+        '[{release = "arch", binary_names = ["x"], source = "https://x/", repository = "extra"}]',
         '[{release = "debian:12", binary_names = ["x"], source = "https://x.example/"}]',
         '[{release = "rhel:9", binary_names = [], source = "https://x.example/"}]',
         '[{release = "rhel:9", binary_names = ["x"]}]',
@@ -947,11 +1007,37 @@ def test_unknown_cves_are_reported_with_a_proposals_file_too(
 
     monkeypatch.setattr(thirdparty, "confirmed_entries", lambda text, cves, store: ([], 0, []))
     monkeypatch.setattr(thirdparty, "unknown_cves", lambda ctx, cves: [CVE])
+    monkeypatch.setattr(thirdparty, "has_repositories", lambda ctx, cves: [])
     proposals = tmp_path / "p.toml"
     proposals.write_text("")
     a = assemble.read_assembly(_assembly(tmp_path, draft, thirdparty=f'"{proposals}"'))
     with pytest.raises(assemble.AssembleError, match="no NVD or CISA row"):
         assemble.write(store, object(), a, clone, now=lambda: NOW)
+
+
+def test_a_proposals_file_for_arch_alone_doesnt_stand_for_sury_and_remi(
+    store, tmp_path, clone, ready, monkeypatch
+):
+    draft, _ = ready
+    from drafter import thirdparty
+
+    monkeypatch.setattr(thirdparty, "confirmed_entries", lambda text, cves, store: ([], 0, []))
+    monkeypatch.setattr(thirdparty, "unknown_cves", lambda ctx, cves: [])
+    monkeypatch.setattr(thirdparty, "has_repositories", lambda ctx, cves: ["php:php"])
+    proposals = tmp_path / "p.toml"
+    a = assemble.read_assembly(_assembly(tmp_path, draft, thirdparty=f'"{proposals}"'))
+    proposals.write_text('[[proposal]]\nkey = "arch php"\n')
+    with pytest.raises(assemble.AssembleError, match="php:php has third-party builds"):
+        assemble.write(store, object(), a, clone, now=lambda: NOW)
+    proposals.write_text('[[gap]]\nkey = "remi rhel:9 remi 8.4"\n')
+    assemble.write(store, object(), a, clone, now=lambda: NOW)
+
+
+def test_an_accepted_gap_ends_at_a_word():
+    assert assemble._names("arch php", "arch php: no such package")
+    assert assemble._names("arch php: no", "arch php: no such package")
+    for other in ("arch php-fpm: gone", "arch php8: gone", "arch php.x: gone", "arch ph"):
+        assert not assemble._names("arch php", other)
 
 
 def test_a_failed_new_write_leaves_no_empty_folder(store, tmp_path, clone, ready, monkeypatch):

@@ -1,5 +1,5 @@
 # Copied from Compromise Checker (john-c-houser-tech/compromise-checker) at commit
-# 3a333f7b45ab326fbe351e5c2e7e9c07e73b8ea4, checker/packs/format.py, so every draft is read exactly as
+# 6c4fbf4055fa12bfdc73bb43fd9b77ddd2b0d62d, checker/packs/format.py, so every draft is read exactly as
 # the tool reads it (plan ground rules). Don't edit: tests/test_draft.py
 # compares it with the checker's own copy. AGPL-3.0, NouriLoop LLC.
 """The threat-pack format (DESIGN.md §10.1): a dated, versioned file that
@@ -8,8 +8,10 @@ it is run or evaluated, and its patterns are plain globs (`*` and `?`).
 
 This module stands alone: it needs only pydantic and PyYAML, and from the
 tool only the version ordering (checker.packs.versions, itself standing
-alone), so the pack application (plans/phase4, "After Phase 4")
-validates its drafts exactly as the tool reads them.
+alone) and the ATT&CK names file beside it (attack_techniques.json, read
+as data from this file's own folder), so the pack application
+(plans/phase4, "After Phase 4") validates its drafts exactly as the tool
+reads them, with copies of the three.
 
     format: 1
     id: php2shell-2026-10
@@ -17,6 +19,7 @@ validates its drafts exactly as the tool reads them.
     title: "PHP2Shell: PHP remote code execution"
     published: 2026-10-25
     cves: [CVE-2026-109618, CVE-2026-109619]
+    attack: [T1190]                        # what exploiting it is, for its exposure findings
     exposure:
       window_start: 2026-10-20T00:00:00Z
       first_seen_in_wild: 2026-10-21T07:43:00Z
@@ -36,6 +39,10 @@ validates its drafts exactly as the tool reads them.
           versions: "8.1.*"                # one module stream
           fixed: null                      # no fix yet: every one is affected
           source: https://access.redhat.com/security/cve/CVE-2026-109618
+        - release: arch                    # one: Arch is rolling (Omarchy as arch)
+          binary_names: [php-fpm]
+          fixed: "8.5.13-1"                # Arch's own builds only
+          source: https://security.archlinux.org/CVE-2026-109618
       stale_code: {programs: ["php-fpm*"]}
     mitigations:
       - id: upload-progress-off
@@ -60,6 +67,7 @@ validates its drafts exactly as the tool reads them.
               fields: {comm: {prefix: php-fpm}}
           count: {at_least: 3, within: 10m}
         likelihood_ratio: 8
+        attack: [T1190]                    # what its findings are evidence of
       - id: ini-in-web-root                # the pack's own rule over the snapshot
         title: A .user.ini added to a web root
         snapshot:
@@ -78,11 +86,14 @@ the way to tell apart repositories (Ubuntu's archive, the Sury PPA) and
 streams (RHEL's PHP modules) that ship the same name on one release. When
 a package matches several entries (an entry with no pattern matches every
 version), it is vulnerable if any of them says so: the Ubuntu archive's
-fixed version can't vouch for a Sury build that sorts above it. A version
-no entry matches is not affected, unless the pack says `other_builds:
+fixed version can't vouch for a Sury build that sorts above it. On Arch and
+Omarchy an entry judges only builds from the repository it is for: Arch's
+own, or with `repository: omarchy` Omarchy's. A build from Omarchy's
+repository, or built on the machine, that only Arch's entry names can't be
+judged by it. A version no entry matches is not affected, unless the pack says `other_builds:
 cant_judge`, for a threat in every build of the package.
 
-A fixed version carries the vendor's revision (dpkg) or release (rpm):
+A fixed version carries the vendor's revision (dpkg) or release (rpm, pacman):
 "8.3.6" alone would count every distribution build of 8.3.6 as fixed,
 backported fix or not.
 
@@ -108,13 +119,24 @@ whose collection lacks it gets a coverage gap, not silence.
 
 YAML is read as YAML 1.2 reads it: `off`, `no` and `yes` stay text, a
 leading zero doesn't make a number octal, and `1:30` isn't sixty-based.
+
+`attack` (optional, at most three, most telling first) names MITRE ATT&CK
+techniques by ID, from the names file beside this one (attack_techniques.json:
+every current technique a Linux server's findings can show). The pack's own
+is what exploiting its threat is, given to its exposure findings that say the
+host is or was exposed; a detection's, only on the pack's own rules, is what
+that detection's findings are evidence of. A detection naming a check keeps
+the check's techniques. They describe findings and play no part in a score.
 """
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from datetime import UTC, date, datetime
+from functools import cache
+from pathlib import Path
 from typing import Annotated, Any, Literal, get_args
 
 import yaml
@@ -135,9 +157,13 @@ MAX_PROBLEMS = 20
 MAX_LR = 10.0  # no pack outweighs the core checks (decision D3)
 
 _ID = r"[a-z0-9][a-z0-9-]{0,62}"
-_RELEASE = re.compile(r"ubuntu:\d{2}\.\d{2}|rhel:\d{1,2}")
+_RELEASE = re.compile(r"ubuntu:\d{2}\.\d{2}|rhel:\d{1,2}|arch")
+OMARCHY = "omarchy"  # the one pacman repository whose builds aren't Arch's own
 _PACKAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9+._-]{0,99}")
 _VERSION = re.compile(r"[A-Za-z0-9.+~:^_-]{1,100}")
+# A pacman package's: its version holds no hyphen or colon, and its release is a number, with a
+# part for a rebuild (PKGBUILD(5)).
+PACMAN_VERSION = re.compile(r"(?:[0-9]{1,10}:)?[^\s:/-]{1,200}-[0-9]{1,10}(?:\.[0-9]{1,10})?")
 _VERSION_GLOB = re.compile(r"[A-Za-z0-9.+~:^_*?-]{1,100}")
 _GLOB = re.compile(r"[A-Za-z0-9._+@*?/-]{1,64}")
 _CVE = re.compile(r"CVE-\d{4}-\d{4,7}")
@@ -163,6 +189,43 @@ def _plain(value: str) -> str:
 
 Plain = Annotated[str, AfterValidator(_plain)]
 Text = Annotated[str, Field(min_length=1, max_length=2000), AfterValidator(_plain)]
+
+_TECHNIQUE = re.compile(r"T[0-9]{4}(?:\.[0-9]{3})?")
+
+
+@cache
+def _techniques_known() -> tuple[str, frozenset[str]]:
+    """The ATT&CK release and the techniques a pack may name: the tool's names file, every
+    current one a Linux server's findings can show (checker/attack.py, decision 9)."""
+    names = Path(__file__).with_name("attack_techniques.json")
+    try:
+        held = json.loads(names.read_text("utf-8"))
+        return str(held["attack_version"]), frozenset(held["techniques"])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ValueError(
+            f"the ATT&CK names file beside the pack format can't be read ({type(exc).__name__})"
+        ) from None
+
+
+def _techniques(value: list[str]) -> list[str]:
+    if not value:
+        return value
+    release, known = _techniques_known()
+    for technique in value:
+        if not _TECHNIQUE.fullmatch(technique):
+            raise ValueError(f"not an ATT&CK technique ID: {technique!r}")
+        if technique not in known:
+            raise ValueError(
+                f"{technique} isn't a current ATT&CK v{release} technique that a Linux server's"
+                " findings can show (Linux, Containers, IaaS or PRE among its platforms)"
+            )
+    if len(set(value)) != len(value):
+        raise ValueError("a technique is listed twice")
+    return value
+
+
+# ATT&CK technique IDs, most telling first (checker/attack.py).
+Techniques = Annotated[list[str], Field(max_length=3), AfterValidator(_techniques)]
 
 
 class PackError(Exception):
@@ -212,20 +275,29 @@ class Package(_Strict):
     no fix yet, so every matching version is affected. `native: true` marks
     an Ubuntu package that is native (ca-certificates, base-files): its version
     has no revision, so the whole of it is the vendor's, and the rule that a
-    fixed version carries a revision is waived for this entry alone."""
+    fixed version carries a revision is waived for this entry alone.
+    `repository` (Arch only) says which repository's builds it judges: with
+    none, or one of Arch's (which of them changes nothing: a name is in only
+    one, and the evidence doesn't say), Arch's own; `omarchy`, Omarchy's."""
 
-    release: str  # "ubuntu:24.04", "rhel:9" (Rocky Linux and AlmaLinux as rhel)
+    release: str  # "ubuntu:24.04", "rhel:9" (Rocky Linux and AlmaLinux as rhel), "arch"
     binary_names: list[str] = Field(min_length=1, max_length=50)
     versions: str | None = None  # a glob on the installed version
     fixed: str | None
     source: str  # the vendor's advisory the fixed version came from
     native: bool = False  # a native Ubuntu package: versions with no revision
+    repository: Literal["core", "extra", "multilib", "omarchy"] | None = None  # Arch only
+
+    @property
+    def omarchy(self) -> bool:
+        """Whether it judges Omarchy's own builds, not Arch's."""
+        return self.repository == OMARCHY
 
     @field_validator("release")
     @classmethod
     def _release(cls, value: str) -> str:
         if not _RELEASE.fullmatch(value):
-            raise ValueError("a release is ubuntu:YY.MM or rhel:N, e.g. ubuntu:24.04, rhel:9")
+            raise ValueError("a release is ubuntu:YY.MM, rhel:N or arch, e.g. ubuntu:24.04, rhel:9")
         return value
 
     @field_validator("binary_names")
@@ -265,9 +337,11 @@ class Package(_Strict):
 
         if self.native and not self.release.startswith("ubuntu:"):
             raise ValueError(
-                f"{self.release}: native is for Ubuntu's native packages; an RPM version"
-                " always has a release"
+                f"{self.release}: native is for Ubuntu's native packages; an RPM or pacman"
+                " version always has a release"
             )
+        if self.repository is not None and self.release != "arch":
+            raise ValueError(f"{self.release}: repository is for Arch's and Omarchy's packages")
         if self.fixed is not None:
             vendors = re.search(r"[^-]-[^-]+$", self.fixed.split(":", 1)[-1])
             if self.native and vendors:
@@ -281,7 +355,18 @@ class Package(_Strict):
                     f" (8.3.6-0ubuntu0.24.04.6, not 8.3.6), or, for a native Ubuntu package"
                     f" whose versions have none, native: true: {self.fixed!r}"
                 )
-            family = "dpkg" if self.release.startswith("ubuntu:") else "rpm"
+            family = (
+                "dpkg"
+                if self.release.startswith("ubuntu:")
+                else "pacman"
+                if self.release == "arch"
+                else "rpm"
+            )
+            if family == "pacman" and not PACMAN_VERSION.fullmatch(self.fixed):
+                raise ValueError(
+                    f"{self.release}: a fixed version is written as pacman shows it, with a"
+                    f" numbered release (8.5.13-1, 1:2.0-1.1): {self.fixed!r}"
+                )
             try:
                 compare(family, self.fixed, self.fixed)
             except VersionError as exc:
@@ -455,9 +540,9 @@ class Exposure(_Strict):
             and self.window_end < self.first_seen_in_wild
         ):
             raise ValueError("window_end is before first_seen_in_wild")
-        seen: dict[tuple[str, str | None], set[str]] = {}
+        seen: dict[tuple[str, bool, str | None], set[str]] = {}
         for package in self.packages:
-            names = seen.setdefault((package.release, package.versions), set())
+            names = seen.setdefault((package.release, package.omarchy, package.versions), set())
             if names & set(package.binary_names):
                 raise ValueError(
                     f"{package.release}: a package is in two entries with the same versions"
@@ -680,6 +765,7 @@ class Detection(_Strict):
     needs: list[Need] = Field(default=[], max_length=len(NEEDS))
     counts: Literal["while_exposed", "since_exposed"] = "since_exposed"
     likelihood_ratio: float = Field(gt=1, le=MAX_CHECK_LR)
+    attack: Techniques = []
 
     @field_validator("check")
     @classmethod
@@ -709,6 +795,9 @@ class Detection(_Strict):
         if self.check is not None and self.title is not None:
             raise ValueError("a check's findings keep their own title: title goes with events"
                              " or snapshot")  # fmt: skip
+        if self.check is not None and self.attack:
+            raise ValueError("a check's findings keep their own ATT&CK techniques: attack goes"
+                             " with events or snapshot")  # fmt: skip
         if self.check is None:
             if self.title is None:
                 raise ValueError("a pack's own detection has a title")
@@ -728,6 +817,7 @@ class Pack(_Strict):
     title: Annotated[str, Field(min_length=1, max_length=200), AfterValidator(_plain)]
     published: date
     cves: list[str] = Field(default=[], max_length=50)
+    attack: Techniques = []
     exposure: Exposure
     mitigations: list[Mitigation] = Field(default=[], max_length=20)
     detections: list[Detection] = Field(default=[], max_length=50)
